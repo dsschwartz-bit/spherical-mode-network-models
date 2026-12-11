@@ -14,6 +14,8 @@ function [V0, Z0_ref, R0, symmetry_planes, even_odd_excitation, antenna_apothem,
 % fields configurations (one per driven port), the one driving the port with the
 % lowest trailing number (EdgePort1 before EdgePort2) is the PRIMARY; the others
 % are parsed by parse_one_field_config and merged into secondary_ports.
+% Both surface-mesh models (edge ports) and thin-wire models (wire-node or
+% segment voltage sources, segment mesh) are supported.
 %
 % Outputs (V0 ... port_pol as in ReadFEKOout, taken from the PRIMARY fields
 % configuration):
@@ -30,8 +32,9 @@ function [V0, Z0_ref, R0, symmetry_planes, even_odd_excitation, antenna_apothem,
 %   even_odd_excitation - +log2(Nports) for ports mirrored across a magnetic wall
 %                         (even mode), -log2(Nports) across an electric wall
 %                         (odd mode), 0 otherwise
-%   antenna_apothem     - max |r| over the mesh vertices (m), about the origin;
-%                         requested interactively if the file has no mesh
+%   antenna_apothem     - max |r| over the mesh vertices (m), about the origin:
+%                         metallic triangles, or wire segments for thin-wire
+%                         models; requested interactively if the file has no mesh
 %   Freq                - (F x 1) Hz: the S-parameter sweep (indexes S), or, if
 %                         there is no S-parameter configuration, every FREQ value
 %                         found in the file
@@ -228,6 +231,21 @@ if isempty(fields_config_names)
     % configuration in the file (as ReadFEKOout does).
     if ~isempty(cfg_order)
         fields_config_name = cfg_order{1};
+        % Prefer the first configuration that requests fields, and take its
+        % field-request names (e.g. an odd/even-mode two-source "Fields"
+        % configuration of a wire model).
+        for ci_fb = 1:numel(cfg_order)
+            if cfg_info(cfg_order{ci_fb}).has_field_calc
+                fields_config_name = cfg_order{ci_fb};
+                break
+            end
+        end
+        near_field_name       = near_name_raw(fields_config_name);
+        far_field_name        = far_name_raw(fields_config_name);
+        near_field_occurrence = near_name_occ(fields_config_name);
+        far_field_occurrence  = far_name_occ(fields_config_name);
+        near_field_type       = near_name_type(fields_config_name);
+        far_field_type        = far_name_type(fields_config_name);
     end
     fprintf('ReadFEKOout_loadports: WARNING - could not uniquely identify a fields configuration (single driven port). Falling back to "%s".\n', fields_config_name);
 else
@@ -330,6 +348,7 @@ edge_midpoints  = zeros(0,3);  % edge-port locations from the mesh (stay empty w
 edge_indices    = {};    % cell array of edge index groups, one cell per port
 edge_face_names = {};   % cell array of {neg_face, pos_face} strings, one cell per port
 edge_port_names = {};   % cell array of port names (e.g. 'EdgePort1'), one per group
+wire_port_names = {};   % port names (e.g. 'WirePort1') of wire-node/segment voltage sources, in excitation order
 face_line_pending = false;
 first_port_done  = false; % tracks whether at least one port has been seen
 all_ports_done   = false;
@@ -626,6 +645,12 @@ while true
             edge_face_names{end} = {neg_name, pos_name};
         end
 
+    elseif strcmp(port_type, 'wire') && contains(line, 'Attached to port:')
+        tok = regexp(line, 'Attached to port:\s*(\S+)', 'tokens');
+        if ~isempty(tok)
+            wire_port_names{end+1} = tok{1}{1}; %#ok<AGROW>
+        end
+
     elseif strcmp(port_type, 'wire') && contains(line, 'Location of the port in m:')
         tok = regexp(line, 'x\s*=\s*([+-]?[\dE+\-\.]+),\s*y\s*=\s*([+-]?[\dE+\-\.]+),\s*z\s*=\s*([+-]?[\dE+\-\.]+)', 'tokens');
         if ~isempty(tok)
@@ -752,13 +777,14 @@ if strcmp(port_type, 'wire') && size(port_pol, 1) > 1
 end
 
 
-% --- Parse mesh data: triangles + edges (for apothem and edge port locations) ---
+% --- Parse mesh data: triangles + edges, or wire segments (for apothem and edge port locations) ---
 antenna_apothem = NaN;
 fid2 = fopen(filename, 'r');
 if fid2 >= 0
     % --- Triangles (vertices, body label) and edges (KORP, KORM, POIP, POIM) ---
     in_triangles = false;
     in_edges     = false;
+    in_segments  = false;   % thin-wire (MoM segment) models: "DATA OF THE SEGMENTS" instead of triangles
     triangles    = containers.Map('KeyType','int32','ValueType','any');
     tri_labels   = containers.Map('KeyType','int32','ValueType','char');  % tri_no -> face label
     edges_map    = containers.Map('KeyType','int32','ValueType','any');
@@ -775,8 +801,28 @@ if fid2 >= 0
         if ~ischar(line), break; end
         line_raw = strtrim(line);
 
+        % Thin-wire models list "DATA OF THE SEGMENTS" (3 lines per segment:
+        % start point + node numbers, end point + length/radius, midpoint)
+        % instead of metallic triangles. The first three coordinates of each
+        % line give the apothem; any other "DATA OF THE ..." header (e.g. the
+        % nodes table) ends the segment section.
+        if contains(line_raw, 'DATA OF THE SEGMENTS')
+            in_segments = true; in_triangles = false; in_edges = false; continue
+        elseif in_segments && contains(line_raw, 'DATA OF THE')
+            in_segments = false;
+        end
+        if in_segments
+            stok = regexp(line_raw, coord_pat, 'tokens', 'once');
+            if ~isempty(stok)
+                xs = str2double(stok{1}); ys = str2double(stok{2}); zs = str2double(stok{3});
+                r2s = xs^2 + ys^2 + zs^2;
+                if r2s > max_r2, max_r2 = r2s; found_mesh = true; end
+            end
+            continue
+        end
+
         if contains(line_raw, 'DATA OF THE METALLIC TRIANGLES')
-            in_triangles = true; in_edges = false; continue
+            in_triangles = true; in_segments = false; in_edges = false; continue
         end
         if contains(line_raw, 'DATA OF THE METALLIC EDGES')
             % Save last triangle
@@ -978,7 +1024,7 @@ end
 % --- No mesh in the .out file (e.g. some patch models): ask for the apothem
 % rather than propagate NaN (it sets the exp(-jka) reference plane downstream) ---
 if isnan(antenna_apothem)
-    fprintf('ReadFEKOout_loadports: WARNING - antenna apothem could not be determined from the mesh data in this .out file (no "DATA OF THE METALLIC TRIANGLES" section found, or it contained no usable vertex data).\n');
+    fprintf('ReadFEKOout_loadports: WARNING - antenna apothem could not be determined from the mesh data in this .out file (no "DATA OF THE METALLIC TRIANGLES" or "DATA OF THE SEGMENTS" section found, or it contained no usable coordinates).\n');
     antenna_apothem = [];
     while isempty(antenna_apothem) || ~isnumeric(antenna_apothem) || ~isscalar(antenna_apothem) || ~isreal(antenna_apothem) || antenna_apothem <= 0
         antenna_apothem = input('Enter antenna apothem (meters): ');
@@ -1028,6 +1074,8 @@ primary_sp_idx = [];    % this port's index within sparam_ports/S, if resolved
 primary_port_name = '';
 if strcmp(port_type, 'edge') && ~isempty(edge_port_names)
     primary_port_name = edge_port_names{1};
+elseif strcmp(port_type, 'wire') && ~isempty(wire_port_names)
+    primary_port_name = wire_port_names{1};   % thin-wire model: first voltage source's port
 end
 if ~isempty(sparam_config_name)
     [sparam_ports, sparam_ref_Z] = parse_sparam_config(filename, sparam_config_name);
@@ -1048,7 +1096,11 @@ if ~isempty(sparam_config_name)
             if ~isempty(edge_indices), own_edges = edge_indices{1}; end
             sp_edges = sparam_ports(primary_sp_idx).edge_indices;
             primary_edges_match = isequal(sort(abs(own_edges)), sort(abs(sp_edges)));
-            if primary_edges_match
+            if strcmp(port_type, 'wire')
+                % wire ports have no edge list to compare
+                fprintf('ReadFEKOout_loadports: Primary wire port "%s" found in "%s" (port %d of %d).\n', ...
+                    primary_port_name, sparam_config_name, primary_sp_idx, numel(sparam_ports));
+            elseif primary_edges_match
                 fprintf('ReadFEKOout_loadports: Primary port "%s" definition (edges: %s) agrees between "%s" and "%s".\n', ...
                     primary_port_name, mat2str(sort(abs(own_edges))), fields_config_name, sparam_config_name);
             else
@@ -1728,6 +1780,7 @@ in_block      = false;
 started       = false;
 in_ref_table  = false;
 in_excitation = false;
+exc_is_wire   = false;   % current excitation block is a wire-node/segment source
 face_pending  = false;
 
 while true
@@ -1766,6 +1819,7 @@ while true
 
     if contains(line, 'EXCITATION BY VOLTAGE SOURCE')
         in_excitation = true;
+        exc_is_wire = contains(line, 'AT A NODE') || contains(line, 'AT A SEGMENT');
         sparam_ports(end+1) = struct('name', '', 'edge_indices', [], 'face_names', {{'',''}});
         continue
     end
@@ -1774,6 +1828,11 @@ while true
     if contains(line, 'Attached to port:')
         tok = regexp(line, 'Attached to port:\s*(\S+)', 'tokens');
         if ~isempty(tok), sparam_ports(end).name = tok{1}{1}; end
+    elseif exc_is_wire && contains(line, 'Positive direction:')
+        % Wire sources have no edge list, so the block ends here; otherwise the
+        % "Attached to port:" lines of the following vertex loads would
+        % overwrite the port name.
+        in_excitation = false;
     elseif contains(line, '(negative faces)')
         face_pending = true;
     elseif face_pending

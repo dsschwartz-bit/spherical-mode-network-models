@@ -24,8 +24,9 @@ function [V0, Z0_ref, R0, symmetry_planes, even_odd_excitation, antenna_apothem,
 %                         magnetic wall (even/common mode), -log2(Nports) across
 %                         an electric wall (odd/differential mode), 0 otherwise
 %   antenna_apothem     - max |r| over all mesh vertices (m), about the origin
-%                         (not R0); requested interactively if the file has no
-%                         triangle mesh
+%                         (not R0): metallic triangles, or wire segments for
+%                         thin-wire models; requested interactively if the file
+%                         has neither
 %   Zin                 - (NFreq x NSource) complex input impedance (Ohm) from the
 %                         "DATA OF THE VOLTAGE SOURCE NO. X" blocks
 %   Freq                - (NFreq x 1) frequencies (Hz), ascending, rows of Zin
@@ -484,13 +485,14 @@ if strcmp(port_type, 'wire') && size(port_pol, 1) > 1
 end
 
 
-% --- Parse mesh data: triangles + edges (for apothem and edge port locations) ---
+% --- Parse mesh data: triangles + edges, or wire segments (for apothem and edge port locations) ---
 antenna_apothem = NaN;
 fid2 = fopen(filename, 'r');
 if fid2 >= 0
     % --- Triangles (vertices, body label) and edges (KORP, KORM, POIP, POIM) ---
     in_triangles = false;
     in_edges     = false;
+    in_segments  = false;   % thin-wire (MoM segment) models: "DATA OF THE SEGMENTS" instead of triangles
     triangles    = containers.Map('KeyType','int32','ValueType','any');
     tri_labels   = containers.Map('KeyType','int32','ValueType','char');  % tri_no -> face label
     edges_map    = containers.Map('KeyType','int32','ValueType','any');
@@ -507,8 +509,28 @@ if fid2 >= 0
         if ~ischar(line), break; end
         line_raw = strtrim(line);
 
+        % Thin-wire models list "DATA OF THE SEGMENTS" (3 lines per segment:
+        % start point + node numbers, end point + length/radius, midpoint)
+        % instead of metallic triangles. The first three coordinates of each
+        % line give the apothem; any other "DATA OF THE ..." header (e.g. the
+        % nodes table) ends the segment section.
+        if contains(line_raw, 'DATA OF THE SEGMENTS')
+            in_segments = true; in_triangles = false; in_edges = false; continue
+        elseif in_segments && contains(line_raw, 'DATA OF THE')
+            in_segments = false;
+        end
+        if in_segments
+            stok = regexp(line_raw, coord_pat, 'tokens', 'once');
+            if ~isempty(stok)
+                xs = str2double(stok{1}); ys = str2double(stok{2}); zs = str2double(stok{3});
+                r2s = xs^2 + ys^2 + zs^2;
+                if r2s > max_r2, max_r2 = r2s; found_mesh = true; end
+            end
+            continue
+        end
+
         if contains(line_raw, 'DATA OF THE METALLIC TRIANGLES')
-            in_triangles = true; in_edges = false; continue
+            in_triangles = true; in_segments = false; in_edges = false; continue
         end
         if contains(line_raw, 'DATA OF THE METALLIC EDGES')
             % Save last triangle
@@ -710,7 +732,7 @@ end
 % --- No mesh in the .out file (e.g. some patch models): ask for the apothem
 % rather than propagate NaN (it sets the exp(-jka) reference plane downstream) ---
 if isnan(antenna_apothem)
-    fprintf('ReadFEKOout: WARNING - antenna apothem could not be determined from the mesh data in this .out file (no "DATA OF THE METALLIC TRIANGLES" section found, or it contained no usable vertex data).\n');
+    fprintf('ReadFEKOout: WARNING - antenna apothem could not be determined from the mesh data in this .out file (no "DATA OF THE METALLIC TRIANGLES" or "DATA OF THE SEGMENTS" section found, or it contained no usable vertex data).\n');
     antenna_apothem = [];
     while isempty(antenna_apothem) || ~isnumeric(antenna_apothem) || ~isscalar(antenna_apothem) || ~isreal(antenna_apothem) || antenna_apothem <= 0
         antenna_apothem = input('Enter antenna apothem (meters): ');
