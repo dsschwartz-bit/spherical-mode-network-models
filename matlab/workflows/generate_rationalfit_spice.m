@@ -55,10 +55,46 @@ always_plot_antenna_ports=true;
 %   "rationalfit" - rationalfit() only (vector fitting; works best with the mode
 %                   ports referred to the enclosing sphere, apply_ka_deembedding = true)
 fit_method="best";
+% No delay is extracted before fitting (rationalfit's DelayFactor stays 0): generateSPICE
+% refuses a rational() fit with a delay and leaves the delay of a rationalfit() fit out of
+% the netlist. The mode ports' delay is handled by apply_ka_deembedding in the workflows.
 max_poles=100;                % pole cap (rational: MaxPoles; rationalfit: NPoles=[1 max_poles])
 % Worst relative entry error, 10*log10(sum|fit-data|^2/sum|data|^2) (all-zero
 % entries ignored), above which the rational() fit is rejected.
 fallback_dB=tolerance_dB+10;  % e.g. -30 dB for a -40 dB tolerance
+% Mode-port delay. A pure delay costs the fitters many poles, so the delay the
+% couplings to the mode ports (TM_*/TE_*) must have by light speed,
+% tau = (a - max|r_port|)/c with the mode ports referred to the enclosing sphere
+% (light_speed_mode_delay), is taken out before fitting and put back as a
+% lossless line matched to the port impedance on each mode port of the
+% netlist (add_mode_delay_lines_to_netlist). Exact, and the model stays causal.
+%   "auto" - the delay written in the Touchstone header by the workflows
+%            ("mode_delay=...s"; none written, or a port on the sphere: no delay)
+%   number - delay in s; 0 = no delay lines
+mode_delay="auto";
+% Check the written netlist (nodal analysis, netlist_sparameters) against the
+% fitted model at a few frequencies.
+check_netlist=true;
+
+%% Mode-port delay
+port_names=get_port_names_from_snp_comments(fullfile(filepath,filename));
+mode_ports=find(startsWith(port_names,["TM_","TE_"]));
+if isnumeric(mode_delay)
+    tau=mode_delay;
+else
+    tok=regexp(fileread(fullfile(filepath,filename)),'mode_delay=([0-9.eE+\-]+)s','tokens','once');
+    tau=0; if ~isempty(tok), tau=str2double(tok{1}); end
+end
+if ~(tau>0) || isempty(mode_ports), tau=0; end
+S_data=S;                                     % the Touchstone data (with its delay)
+Dk=ones(S.NumPorts,1,numel(S.Frequencies));   % exp(+s tau) on the mode ports
+if tau>0
+    Dk(mode_ports,1,:)=repmat(reshape(exp(2j*pi*S.Frequencies*tau),1,1,[]),numel(mode_ports),1,1);
+    S=sparameters(S_data.Parameters.*Dk.*permute(Dk,[2 1 3]),S_data.Frequencies,S_data.Impedance);
+    fprintf('Mode-port delay: %.4g ns taken out of the %d mode ports before fitting (put back as matched lines).\n',tau*1e9,numel(mode_ports));
+else
+    fprintf('Mode-port delay: none.\n');
+end
 
 %% Rational fit
 fit_rel_err=@(R) local_worst_rel_err(R,S);
@@ -120,11 +156,11 @@ Rfit_errordB=max(Rfit_errordB(:));   % one number (rational() returns one per en
 n_poles=local_n_poles(Rfit,pole_sharing,S.NumPorts);
 fprintf('%s, pole sharing "%s": %d distinct poles in total, fit error %.1f dB.\n',fit_method,pole_sharing,n_poles,Rfit_errordB);
 
-resp=freqresp(Rfit,S.Frequencies);
+resp=freqresp(Rfit,S.Frequencies)./(Dk.*permute(Dk,[2 1 3]));   % the model with the mode-port delay
 % Fit error per S-parameter entry in dB (see error_metric). The fit's own
 % Rfit_errordB is one value for all entries / per column with shared poles,
 % so it cannot rank individual couplings. All-zero entries get -Inf.
-Sdata=S.Parameters;
+Sdata=S_data.Parameters;
 err_num=sum(abs(resp-Sdata).^2,3);
 err_den=sum(abs(Sdata).^2,3);
 switch error_metric
@@ -134,7 +170,6 @@ switch error_metric
 end
 Rfit_errordB_mat(err_den==0)=-Inf;
 
-port_names=get_port_names_from_snp_comments(fullfile(filepath,filename));
 
 %% Plot data vs fit
 % S_{a,m} for every antenna port a and every port m to plot. Antenna ports
@@ -224,7 +259,11 @@ generateSPICE(Rfit,ckt_path,S.Impedance,"SeparateReferenceNodes",true)
 % rfmodel.rational array ("rationalfit"); Z0 is the reference impedance.
 Z0=S.Impedance;
 fit_mat=fullfile(rfit_dir,filename+ckt_tag+"_Rfit.mat");
-save(fit_mat,"Rfit","Rfit_errordB","fit_method","pole_sharing","tolerance_dB","max_poles","Z0");
+mode_port_names=port_names(mode_ports);
+% Rfit is the fit WITHOUT the mode-port delay: the model is Rfit with a delay of
+% mode_delay on each port in mode_port_names (matched lines, as in the netlist).
+mode_delay=tau;
+save(fit_mat,"Rfit","Rfit_errordB","fit_method","pole_sharing","tolerance_dB","max_poles","Z0","mode_delay","mode_port_names");
 fprintf('Saved the fit (%s, %d poles) to %s\n',fit_method,n_poles,fit_mat);
 
 % Rename the generic generateSPICE node names to the SnP port names (from
@@ -235,6 +274,24 @@ fix_rational_fit_netlist(ckt_path, fullfile(filepath,filename))
 % convergence (port nodes skipped). Also overwrites ckt_path in place.
 
 add_gmin_to_rational_fit_netlist(ckt_path)
+
+% Matched delay lines on the mode ports (the delay taken out before fitting).
+if tau>0
+    add_mode_delay_lines_to_netlist(ckt_path,port_names(mode_ports),tau,S.Impedance);
+    fprintf('Netlist: %d mode-port delay lines (TD = %.4g ns) added.\n',numel(mode_ports),tau*1e9);
+end
+
+% Netlist check: its S-parameters (nodal analysis) against the fitted model.
+if check_netlist
+    try
+        fp=find(S.Frequencies>0);  fi=fp(unique(round(linspace(1,numel(fp),12))));
+        S_ckt=netlist_sparameters(ckt_path,port_names,S.Frequencies(fi),S.Impedance);
+        fprintf('Netlist check: max |S_netlist - S_model| = %.2e, max |S_netlist - S_data| = %.2e (%d frequencies).\n',...
+            max(abs(S_ckt-resp(:,:,fi)),[],'all'),max(abs(S_ckt-Sdata(:,:,fi)),[],'all'),numel(fi));
+    catch ME
+        fprintf('Netlist check skipped: %s\n',ME.message);
+    end
+end
 %% Local functions
 
 function [worst_dB,worst_ij]=local_worst_rel_err(R,S)

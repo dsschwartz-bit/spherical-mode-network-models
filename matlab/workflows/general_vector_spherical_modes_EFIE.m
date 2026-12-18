@@ -95,7 +95,7 @@ fprintf('general_vector_spherical_modes_EFIE: design "%s", frequencies %.4g to %
     antenna_name, f_design(1), f_design(end), ant.freq_unit_name);
 
 C = ReadEFIE_currents(ant, f_design, 'FeedPort', feed_port, 'Images', images);
-Freq = C.freq;  numf = numel(Freq);  k = C.k;  a = C.a;
+Freq = C.freq;  numf = numel(Freq);  k = C.k;  a = C.a;  port_points = C.port_points;
 P = numel(C.port_names);  int_name = C.port_names;
 if isempty(lmax)
     ka_max = k(end)*a;
@@ -203,9 +203,11 @@ switch dc_point
 end
 port_names = [int_name, mode_names];
 if apply_ka_deembedding, ka_str = "exp(-jka) applied"; else, ka_str = "1 (no de-embedding)"; end
+mode_delay = light_speed_mode_delay(a, port_points, apply_ka_deembedding);   % light-speed delay of the mode ports
+fprintf('general_vector_spherical_modes_EFIE: light-speed mode-port delay %.4g ns (written to the SnP header).\n', mode_delay*1e9);
 comment_lines = "! Touchstone file version 1.1" + newline;
 comment_lines = comment_lines + "! Written by " + string(mfilename) + ".m (psi-derived, MATLAB_EFIE currents)," + ...
-    " a=" + num2str(a, 3) + "m, Z0=" + num2str(z_ref, 5) + "ohms, ka_factor=" + ka_str + newline;
+    " a=" + num2str(a, 3) + "m, Z0=" + num2str(z_ref, 5) + "ohms, ka_factor=" + ka_str + ", mode_delay=" + sprintf('%.6g', mode_delay) + "s" + newline;
 comment_lines = comment_lines + "! Date : " + string(datetime('now')) + newline;
 for pn = 1:numel(port_names)
     comment_lines = comment_lines + sprintf('! Port[%d] %s\n', pn, port_names(pn));

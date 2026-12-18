@@ -36,6 +36,9 @@ function C = ReadEFIE_currents(ant, f, opts)
 %     .kind    (N x 1) "wire" or "sheet"
 %     .a       radius (m) of the origin-centred sphere through the farthest point
 %     .n_images number of copies of the solved structure (symmetry images)
+%     .port_points (n x 3) every point of every port in m (wire ports: the port
+%              node; sheet edge ports: both ends of the port edge), for the
+%              light-speed mode-port delay (light_speed_mode_delay)
 %     .Y       (P x P x nf) port admittance matrix (S, the whole structure's terminals:
 %              a port with its mirror copies counted once, as antenna_spherical_modes)
 %     .power_div  the toolkit's power divisor: 2 over a ground plane (the
@@ -132,8 +135,15 @@ end
 names = strings(1, P);  names(opts.FeedPort) = "Feed";
 names(setdiff(1:P, opts.FeedPort)) = "load" + (1:P-1);
 pos = [r_w; sheet_P]*Lu;
+pp = zeros(0, 3);
+if isfield(ant, 'port_nodes') && ~isempty(ant.port_nodes), pp = ant.nodes(ant.port_nodes, :); end
+if isfield(ant, 'sheet_ports') && ~isempty(ant.sheet_ports)
+    sp = ant.sheet_ports; if ~iscell(sp), sp = {sp}; end
+    for q = 1:numel(sp), pp = [pp; sp{q}]; end %#ok<AGROW>
+end
+pp = pp*Lu;
 C = struct('freq', f/ant.time_unit, 'k', k_lu/Lu, 'port_names', names, 'pos', pos, ...
     'moment', mom*Lu, 'kind', [repmat("wire", n_wq, 1); repmat("sheet", n_sq, 1)], ...
-    'a', max([0; vecnorm(pos, 2, 2)]), 'n_images', G, 'power_div', sym.power_div, 'Y', Y, 'sym', []);
+    'a', max([0; vecnorm(pos, 2, 2)]), 'n_images', G, 'power_div', sym.power_div, 'Y', Y, 'port_points', pp, 'sym', []);
 if use_sym, C.sym = struct('R', sym.R, 'sigma', reshape(sym.sigma, 1, [])); end
 end

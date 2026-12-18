@@ -33,7 +33,10 @@ Communications* (see [Citing](#citing)).
 - **Builds the spherical-mode network** for single-port antennas, or multi-port antennas with
   internal load ports. It also compares the modal wave impedances with their Chu
   equivalent ladder circuits.
-- **Exports to circuit simulators**: Touchstone `.sNp`, rational fits with SPICE netlists, Python
+- **Exports to circuit simulators**: Touchstone `.sNp`; rational fits with SPICE netlists (the
+  better of `rational` and `rationalfit`; the light-speed delay τ = (a − max|r_port|)/c of the
+  mode ports, recorded in the SnP header, is taken out before fitting and put back as matched
+  delay lines in the netlist, which is then checked against the data); Python
   scripts that build the Tx–Rx link schematics in **Keysight ADS**, and a builder for the same
   link in **Simulink** (RF Blockset by default, Simscape Electrical optional).
 - **Applications included**: on–off-keyed **direct antenna modulation** (a switch on an internal
@@ -109,7 +112,9 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 2. Open a workflow script in `matlab/workflows/`, edit its **USER SETTINGS** block (location of
    your simulation exports, antenna name, number of modes) and run it. Touchstone files are
    written to `output/SnP/`.
-3. Optionally run `generate_rationalfit_spice.m` to produce SPICE netlists.
+3. Optionally run `generate_rationalfit_spice.m` to produce SPICE netlists. By default
+   (`mode_delay = "auto"`) it reads the mode-port delay from the SnP header; set
+   `mode_delay = 0` for a netlist without delay lines (needed for the Simulink fit-file mode).
 4. In the ADS Python console, run `python/ads/start_console.py` (see `python/ads/README.md`)
    and build the cells and link schematics.
 

@@ -77,6 +77,10 @@ n_dom  = 3;          % Number of dominant modes to identify and plot
 % antenna_apothem is read from the Touchstone "! Variables:" comments if
 % present (see local_read_touchstone); otherwise you are prompted for it.
 antenna_apothem   = NaN;
+% Every point of every antenna port (m, n x 3; both ends of a distributed/edge
+% port), for the light-speed mode-port delay of the rational fit
+% (light_speed_mode_delay); [] = unknown, no delay.
+port_points = [];
 even_odd_excitation = 0;    % symmetry-plane mode-counting exponent (2^|even_odd_excitation| excited ports per group); 0 = no symmetry reduction -- EDIT if your model uses symmetry planes
 
 Pin_HFSS = 1;   % Watt -- HFSS's incident-power convention; editable in case yours differs
@@ -649,6 +653,10 @@ for snp_k = 1:n_dom
     port_names(num_internal+snp_k) = sprintf('%s_L%d_%s', type_str, lval(li), m_str);
 end
 
+% Light-speed delay of the mode ports (light_speed_mode_delay): recorded in the
+% Touchstone header for generate_rationalfit_spice.
+mode_delay = light_speed_mode_delay(antenna_apothem, port_points, apply_ka_deembedding);
+fprintf('Spherical modes: light-speed mode-port delay %.4g ns (written to the SnP header).\n', mode_delay*1e9);
 if apply_ka_deembedding
     ka_factor_str = "exp(-jka) applied";
 else
@@ -656,7 +664,7 @@ else
 end
 comment_lines = "! Touchstone file version 1.1" + newline;
 comment_lines = comment_lines + "! Written by " + string(mfilename) + ".m (Far-Field method, HFSS)," +...
-                " a="+num2str(antenna_apothem,3)+"m, Z0="+num2str(Z0,5)+"ohms, ka_factor="+ka_factor_str + newline;
+                " a="+num2str(antenna_apothem,3)+"m, Z0="+num2str(Z0,5)+"ohms, ka_factor="+ka_factor_str + ", mode_delay="+sprintf('%.6g',mode_delay)+"s" + newline;
 comment_lines = comment_lines + "! Date : " + string(datetime('now')) + newline;
 
 for pn = 1:length(port_names)

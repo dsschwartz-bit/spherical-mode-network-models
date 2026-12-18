@@ -87,6 +87,11 @@ if lower(string(rf_fit)) == "file"
     F = load(rf_fit_file);  fn = fieldnames(F);
     kf = find(cellfun(@(q) isa(F.(q), 'rfmodel.rational') || isa(F.(q), 'rational'), fn), 1);
     if isempty(kf), error('%s holds no rational fit (rfmodel.rational array or rational object).', rf_fit_file); end
+    if isfield(F, 'mode_delay') && F.mode_delay > 0
+        error(['%s was fitted with the mode-port delay taken out (mode_delay = %.4g ns, put back as delay lines ' ...
+            'in its SPICE netlist only). The Simulink builder does not add those lines: use rf_fit = "block", or refit ' ...
+            'with mode_delay = 0 in generate_rationalfit_spice.m.'], rf_fit_file, F.mode_delay*1e9);
+    end
     assignin('base', 'ratTx_rf', F.(fn{kf}));
     if ~isempty(rf_fit_z0), z0fit = rf_fit_z0; elseif isfield(F, 'Z0'), z0fit = F.Z0; else, z0fit = sparameters(snp).Impedance; end
     rfx = {'RFRationalVar', 'ratTx_rf', 'RFRationalZ0', z0fit};

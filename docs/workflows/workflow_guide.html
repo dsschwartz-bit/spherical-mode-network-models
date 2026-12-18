@@ -77,7 +77,7 @@ section > p{color:var(--muted);margin:0 0 14px;max-width:80ch}
 .blk .tag{color:var(--muted)}
 .colhead{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);align-self:end}
 /* diagram A: import | model | fit | build */
-#dA{grid-template-columns:repeat(4,minmax(200px,1fr))}
+#dA{grid-template-columns:repeat(5,minmax(180px,1fr))}
 /* diagram B: ADS, three columns snaking */
 #dB{grid-template-columns:minmax(280px,560px) minmax(220px,380px);justify-content:center}
 /* diagram C: Simulink */
@@ -106,25 +106,25 @@ code{font-family:var(--mono);font-size:12.5px}
 
   <section>
     <h2>1. From a full-wave simulation to a network model</h2>
-    <p>Pick the column for your solver and antenna. Every column ends in the same Touchstone file of feed, internal and dominant mode ports, which the rational fit and both circuit simulators use.</p>
+    <p>Pick the column for your solver and antenna. Every column ends in the same Touchstone file of feed, internal and dominant mode ports, which the rational fit and both circuit simulators use. The FEKO columns can also take the coefficients from the surface currents (<code>use_currents_method</code>); the MATLAB_EFIE column always does.</p>
     <div class="wrap"><div class="dia" id="dA">
 
       <div class="blk imp" id="a1" style="grid-column:1;grid-row:1">
         <h3>Read FEKO exports (single feed)</h3>
-        <ul><li>ReadFEKOout <span>— port, apothem, symmetry</span></li><li>ReadFE_spherical <span>— .efe / .hfe</span></li><li>ReadFF_spherical <span>— .ffe</span></li><li>ReadSphModes_freqs <span>— .sph (Q)</span></li></ul>
+        <ul><li>ReadFEKOout <span>— port, apothem, symmetry</span></li><li>ReadFE_spherical <span>— .efe / .hfe</span></li><li>ReadFF_spherical <span>— .ffe</span></li><li>ReadSphModes_freqs <span>— .sph (Q)</span></li><li>ReadFEKOout_currents <span>— surface currents (.out)</span></li><li>ReadFEKOout_port_points <span>— port extent</span></li></ul>
       </div>
       <div class="blk mod" id="b1" style="grid-column:1;grid-row:2">
         <h3>Project fields onto modes, rank them, build the S-matrix</h3>
-        <ul><li>general_vector_spherical_modes_FEKO.m</li><li>…_FEKO_Qonly.m <span>— .sph only</span></li><li>compute_mode_coeffs_nearfield / _farfield / _Q</li><li>gradYlm, Spherical_Mode_Field</li></ul>
+        <ul><li>general_vector_spherical_modes_FEKO.m</li><li>…_FEKO_Qonly.m <span>— .sph only</span></li><li>compute_mode_coeffs_nearfield / _farfield / _Q</li><li>compute_mode_coeffs_currents_FEKO <span>— currents</span></li><li>Spherical_Mode_Field_Longitudinal / _Transverse <span>— Λ, Γ</span></li></ul>
       </div>
 
       <div class="blk imp" id="a2" style="grid-column:2;grid-row:1">
         <h3>Read FEKO exports (feed + internal load ports)</h3>
-        <ul><li>ReadFEKOout_loadports</li><li>ReadFE_spherical, ReadFF_spherical</li><li>ReadSphModes_freqs</li></ul>
+        <ul><li>ReadFEKOout_loadports</li><li>ReadFE_spherical, ReadFF_spherical</li><li>ReadSphModes_freqs</li><li>ReadFEKOout_currents, ReadFEKOout_port_points</li></ul>
       </div>
       <div class="blk mod" id="b2" style="grid-column:2;grid-row:2">
         <h3>Per-port mode coefficients and the multi-port S-matrix</h3>
-        <ul><li>general_vector_spherical_modes_loadports_FEKO.m</li><li>…_loadports_FEKO_Qonly.m</li><li>compute_port_mode_coeffs_nearfield / _farfield / _Q</li></ul>
+        <ul><li>general_vector_spherical_modes_loadports_FEKO.m</li><li>…_loadports_FEKO_Qonly.m</li><li>compute_port_mode_coeffs_nearfield / _farfield / _Q</li><li>compute_mode_coeffs_currents_FEKO <span>— per port</span></li></ul>
       </div>
 
       <div class="blk imp" id="a3" style="grid-column:3;grid-row:1">
@@ -145,13 +145,22 @@ code{font-family:var(--mono);font-size:12.5px}
         <ul><li>general_vector_spherical_modes_loadports_HFSS.m</li><li>gradYlm, reconstruct_farfield_from_modes</li></ul>
       </div>
 
-      <div class="blk mod" id="c1" style="grid-column:1 / span 3;grid-row:3">
-        <span class="tag">output/SnP</span>
+      <div class="blk imp" id="a5" style="grid-column:5;grid-row:1">
+        <h3>Solve a MATLAB_EFIE design (MoM currents)</h3>
+        <ul><li>ReadEFIE_design <span>— design.mat, folder or name</span></li><li>ReadEFIE_currents <span>— wires, RWG sheets, symmetry, port admittance</span></li></ul>
+      </div>
+      <div class="blk mod" id="b5" style="grid-column:5;grid-row:2">
+        <h3>Mode coefficients from the currents and S-matrix (MATLAB_EFIE)</h3>
+        <ul><li>general_vector_spherical_modes_EFIE.m</li><li>mode_coeffs_from_EFIE_currents</li><li>compute_mode_coeffs_currents <span>— reciprocity, symmetry parity, ground images</span></li></ul>
+      </div>
+
+      <div class="blk mod" id="c1" style="grid-column:1 / span 4;grid-row:3">
+        <span class="tag" style="right:auto;left:10px">output/SnP</span>
         <h3>Rational fit and SPICE netlist</h3>
-        <ul><li>generate_rationalfit_spice.m</li><li>rationalfit / rational, generateSPICE <span>— RF Toolbox</span></li><li>fix_rational_fit_netlist <span>— port names</span></li><li>add_gmin_to_rational_fit_netlist</li></ul>
+        <ul><li>generate_rationalfit_spice.m <span>— fit_method "best": rational and rationalfit; fewer poles if both meet the target, else lower error</span></li><li>light_speed_mode_delay <span>— delay τ = (a − max|r<sub>port</sub>|)/c, in the SnP header; taken out of the mode ports before fitting</span></li><li>rationalfit / rational, generateSPICE <span>— RF Toolbox</span></li><li>fix_rational_fit_netlist <span>— port names</span></li><li>add_gmin_to_rational_fit_netlist</li><li>add_mode_delay_lines_to_netlist <span>— matched delay lines put τ back</span></li><li>netlist_sparameters <span>— netlist checked against the fit</span></li></ul>
         <p class="out">→ rationalfit/*.ckt, *_Rfit.mat</p>
       </div>
-      <div class="blk oth" id="c2" style="grid-column:4;grid-row:3">
+      <div class="blk oth" id="c2" style="grid-column:5;grid-row:3">
         <h3>Check causality of the S-parameters</h3>
         <ul><li>check_snp_causality.m</li><li>validation/cst_ads/time_signals/filter_excitation_gaussian.m</li></ul>
       </div>
@@ -160,14 +169,14 @@ code{font-family:var(--mono);font-size:12.5px}
         <h3>Build and simulate the link in ADS</h3>
         <ul><li>python/ads/*.py <span>— see section 2</span></li></ul>
       </div>
-      <div class="blk slx" id="d2" style="grid-column:3 / span 2;grid-row:4">
+      <div class="blk slx" id="d2" style="grid-column:3 / span 3;grid-row:4">
         <h3>Build and simulate the link in Simulink</h3>
         <ul><li>matlab/simulink, matlab/workflows <span>— see section 3</span></li></ul>
       </div>
       <svg class="wires" aria-hidden="true"></svg>
     </div></div>
-    <p class="note">Every mode-expansion script writes <code>output/SnP/S_dom_*_&lt;antenna&gt;.sNp</code>: the feed and internal ports first, then the dominant TM/TE modes (named <code>TM_L&lt;l&gt;_M&lt;m&gt;</code>). FEKO files without a mesh ask for the antenna apothem.</p>
-    <script type="application/json" data-for="dA">[["a1","b1"],["a2","b2"],["a3","b3"],["a4","b4"],["b1","c1"],["b2","c1"],["b3","c1"],["b4","c1"],["c1","c2",1],["c1","d1"],["c1","d2"]]</script>
+    <p class="note">Every mode-expansion script writes <code>output/SnP/S_dom_*_&lt;antenna&gt;.sNp</code>: the feed and internal ports first, then the dominant TM/TE modes (named <code>TM_L&lt;l&gt;_M&lt;m&gt;</code>). The mode ports are referred to the enclosing sphere r = a (<code>apply_ka_deembedding = true</code>), which makes the S-parameters causal; the header also records the light-speed delay <code>mode_delay</code> that the rational fit takes out. FEKO files without a mesh ask for the antenna apothem.</p>
+    <script type="application/json" data-for="dA">[["a1","b1"],["a2","b2"],["a3","b3"],["a4","b4"],["a5","b5"],["b1","c1"],["b2","c1"],["b3","c1"],["b4","c1"],["b5","c1"],["c1","c2",1],["c1","d1"],["c1","d2"]]</script>
   </section>
 
   <section>
@@ -189,7 +198,7 @@ code{font-family:var(--mono);font-size:12.5px}
       </div>
       <div class="blk ads" id="e3" style="grid-column:1;grid-row:3">
         <h3>Build the antenna cells (Touchstone or rational fit)</h3>
-        <ul><li>create_snp_dual_view_cells.py <span>— create_snp_component_cell</span></li><li>fix_rational_fit_netlist.py, then File ▸ Import ▸ Netlist</li><li>redraw_symbol_for_imported_cell</li><li>rebuild_snp_cells.py <span>— refresh later</span></li></ul>
+        <ul><li>create_snp_dual_view_cells.py <span>— create_snp_component_cell</span></li><li>fix_rational_fit_netlist.py, then File ▸ Import ▸ Netlist <span>— mode-port delay lines come in as SPICE T elements</span></li><li>redraw_symbol_for_imported_cell</li><li>rebuild_snp_cells.py <span>— refresh later</span></li></ul>
       </div>
       <div class="blk ads" id="e4" style="grid-column:1;grid-row:4">
         <h3>Build the Tx-to-Rx link schematic</h3>
@@ -250,7 +259,7 @@ code{font-family:var(--mono);font-size:12.5px}
       </div>
       <svg class="wires" aria-hidden="true"></svg>
     </div></div>
-    <p class="note">Simulink solver: <code>ode45</code> for linear links, <code>ode15s</code> with the OOK switch; the RF circuit steps at MaxStep (default Nyquist/6) either way. OOK can also use the stored rational fit (<code>rf_fit = "file"</code>, the <code>_Rfit.mat</code> from section 1).</p>
+    <p class="note">Simulink solver: <code>ode45</code> for linear links, <code>ode15s</code> with the OOK switch; the RF circuit steps at MaxStep (default Nyquist/6) either way. OOK can also use the stored rational fit (<code>rf_fit = "file"</code>, the <code>_Rfit.mat</code> from section 1), if it was fitted without the mode-port delay (<code>mode_delay = 0</code>): the delay lines are only in the SPICE netlist.</p>
     <script type="application/json" data-for="dC">[["f0","f1"],["f1","g1"],["f1","g2"],["f1","g3"],["g1","h1",1],["g2","h2",1],["g3","h3",1]]</script>
   </section>
 
@@ -285,6 +294,14 @@ code{font-family:var(--mono);font-size:12.5px}
       <div class="blk val" id="v6" style="grid-column:3 / span 2;grid-row:3">
         <h3>CST vs ADS (and Simulink): on-off keying</h3>
         <ul><li>validation/cst_ads/time_signals/ook/ook_ideal_vs_radiated_spectrum.m</li><li>…/ook_plot_rE_radial.m</li><li>validation/simulink/ook/compare_ook_CST_ADS_simulink.m</li></ul>
+      </div>
+      <div class="blk val" id="v7" style="grid-column:1 / span 2;grid-row:4">
+        <h3>Mode coefficients from currents vs fields</h3>
+        <ul><li>validation/feko_currents/check_currents_FEKO.m <span>— direct far field, power, optical theorem</span></li><li>…/compare_current_quadrature.m <span>— centroid vs RWG</span></li><li>validation/efie_currents/check_currents_EFIE.m <span>— vs MATLAB_EFIE's far-field projection</span></li></ul>
+      </div>
+      <div class="blk val" id="v8" style="grid-column:3 / span 2;grid-row:4">
+        <h3>Rational-fit netlist vs the S-parameters</h3>
+        <ul><li>generate_rationalfit_spice.m <span>— check_netlist = true</span></li><li>netlist_sparameters <span>— nodal analysis, delay lines included</span></li></ul>
       </div>
       <svg class="wires" aria-hidden="true"></svg>
     </div></div>

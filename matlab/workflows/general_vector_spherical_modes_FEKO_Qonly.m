@@ -611,6 +611,10 @@ for snp_k = 1:n_dom
     port_names(snp_k+1) = sprintf('%s_L%d_%s', type_str, lval(li), m_str);
 end
 
+% Light-speed delay of the mode ports (light_speed_mode_delay, from every point of
+% every port): recorded in the Touchstone header for generate_rationalfit_spice.
+mode_delay = light_speed_mode_delay(a, ReadFEKOout_port_points(fileprefix+".out"), apply_ka_deembedding);
+fprintf('Spherical modes: light-speed mode-port delay %.4g ns (written to the SnP header).\n', mode_delay*1e9);
 if apply_ka_deembedding
     ka_factor_str = "exp(-jka) applied";
 else
@@ -618,7 +622,7 @@ else
 end
 comment_lines = "! Touchstone file version 1.1" + newline;
 comment_lines = comment_lines + "! Written by " + string(mfilename) + ".m (Q-derived)," +...
-                " a="+num2str(a,3)+"m, Z0="+num2str(Z0,5)+"ohms, ka_factor="+ka_factor_str + newline;
+                " a="+num2str(a,3)+"m, Z0="+num2str(Z0,5)+"ohms, ka_factor="+ka_factor_str + ", mode_delay="+sprintf('%.6g',mode_delay)+"s" + newline;
 comment_lines = comment_lines + "! Date : " + string(datetime('now')) + newline;
 
 % Port names as "! Port[n] name" comments, the form ADS writes in its own
