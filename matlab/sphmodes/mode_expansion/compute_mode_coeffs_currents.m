@@ -22,8 +22,10 @@ function [bTM, bTE, info] = compute_mode_coeffs_currents(pos, w, Je, Jm, freq, l
 %            the patch areas in m^2 (the volume integral becomes a surface
 %            integral); for line currents (A) segment lengths in m; for volume
 %            currents (A/m^2) cell volumes in m^3.
-%     Je   : (N x 3) complex electric current density, Cartesian components
-%     Jm   : (N x 3) complex magnetic current density, or [] for none
+%     Je   : (N x 3) complex electric current density, Cartesian components;
+%            (N x 3 x Q) for Q sources at once (e.g. one per port): the mode functions
+%            are evaluated once for all of them
+%     Jm   : (N x 3 [x Q]) complex magnetic current density, or [] for none
 %     freq : frequency in Hz (scalar)
 %     lmax : highest mode order, chosen by the user (required). Every TM and TE
 %            coefficient with l = 1..lmax, m = -l..l is computed. A warning is
@@ -49,21 +51,28 @@ function [bTM, bTE, info] = compute_mode_coeffs_currents(pos, w, Je, Jm, freq, l
 %                                  TE the others; magnetic wall the reverse
 %            The parity is computed, not tabulated, so any combination of planes works.
 %
-%   bTM, bTE : (L x M) with lval = (1:lmax).', mval = -lmax:lmax, NaN where |m| > l
+%   bTM, bTE : (L x M [x Q]) with lval = (1:lmax).', mval = -lmax:lmax, NaN where |m| > l
 %              (the same layout as psiTM/psiTE elsewhere in this toolbox).
 %   info     : .lval, .mval, .k, .R (max |pos|), .kR, .lmax,
-%              .Prad = 1/2 SUM(|bTM|^2 + |bTE|^2)  (radiated power, W, for peak-value phasors)
+%              .Prad = 1/2 SUM(|bTM|^2 + |bTE|^2)  (radiated power, W, for peak-value phasors; 1 x Q)
 %
 %   One-point (centroid) quadrature on each patch is exact for the RWG current
 %   on a flat triangle times a constant; its error grows with (k h)^2 and with l,
 %   where h is the patch size.
+%
+%   The mode functions are built for every (l, m) at once: the normalised Legendre
+%   functions (and P/sin(theta), so the poles need no special case) by one recursion
+%   over l and m, the Riccati-Bessel functions once per l, and the integrals as
+%   matrix products over blocks of points. Modes a symmetry forbids are not evaluated.
 
 c0 = 299792458; mu0 = 4*pi*1e-7; eps0 = 1/(mu0*c0^2); eta0 = sqrt(mu0/eps0);
 w = w(:);
 N = size(pos, 1);
-assert(size(pos,2) == 3 && numel(w) == N && isequal(size(Je), [N 3]), 'pos, w and Je must be N x 3, N x 1, N x 3');
+assert(size(pos,2) == 3 && numel(w) == N && size(Je,1) == N && size(Je,2) == 3, ...
+    'pos, w and Je must be N x 3, N x 1, N x 3 (x Q)');
+Q = size(Je, 3);
 hasJm = ~isempty(Jm);
-if hasJm, assert(isequal(size(Jm), [N 3]), 'Jm must be N x 3 or []'); end
+if hasJm, assert(size(Jm,1) == N && size(Jm,2) == 3 && size(Jm,3) == Q, 'Jm must be the size of Je, or []'); end
 
 k = 2*pi*freq/c0;
 x = pos(:,1); y = pos(:,2); z = pos(:,3);
@@ -79,13 +88,6 @@ r = max(r, 1e-9*max(R, eps));                 % a point exactly at the origin: L
 th = acos(max(-1, min(1, z./r)));
 ph = mod(atan2(y, x), 2*pi);
 
-% spherical components of the currents
-[eJr, eJt, eJp] = local_sph(Je, th, ph);
-if hasJm, [mJr, mJt, mJp] = local_sph(Jm, th, ph); end
-
-lval = (1:lmax).'; mval = -lmax:lmax; L = numel(lval); M = numel(mval);
-bTM = nan(L, M); bTE = nan(L, M);
-kr = k*r;
 if nargin < 7 || isempty(sym)
     G = 1; Rg = eye(3); sig = 1;
 else
@@ -97,74 +99,193 @@ else
     end
 end
 sigm = sig .* arrayfun(@(g) round(det(Rg(:,:,g))), 1:G);    % magnetic current: pseudo-vector
-for li = 1:L
-    l = lval(li);
-    sgn = (-1)^(l+1);
-    for mi = 1:M
-        m = mval(mi);
-        if abs(m) > l, continue; end
-        % images: weight of the solved part's integral, per mode function and current type
-        if G == 1
-            cLe = 1; cGe = 1; cLm = 1; cGm = 1;
-        else
-            [pL, pG] = local_parity(l, m, Rg);
-            cLe = sum(sig.*pL); cGe = sum(sig.*pG); cLm = sum(sigm.*pL); cGm = sum(sigm.*pG);
-        end
-        needL = cLe ~= 0 || (hasJm && cLm ~= 0);  needG = cGe ~= 0 || (hasJm && cGm ~= 0);
-        eL = 0; eG = 0; mL = 0; mG = 0;
-        if needL
-            [Fp, Ft, Fr] = Spherical_Mode_Field_Longitudinal(l, m, "0", th, ph, kr);   % r*Lambda^(0)
-            eL = sum(w .* (eJr.*Fr + eJt.*Ft + eJp.*Fp) ./ r);                  % INT Je . Lambda^(0)
-            if hasJm, mL = sum(w .* (mJr.*Fr + mJt.*Ft + mJp.*Fp) ./ r); end
-        end
-        if needG
-            [Gp, Gt] = Spherical_Mode_Field_Transverse(l, m, "0", th, ph, kr);          % r*Gamma^(0)
-            eG = sum(w .* (eJt.*Gt + eJp.*Gp) ./ r);                             % INT Je . Gamma^(0)
-            if hasJm, mG = sum(w .* (mJt.*Gt + mJp.*Gp) ./ r); end
-        end
-        bTM(li, mi) = sgn * ( sqrt(eta0)*cLe*eL + cGm*mG/sqrt(eta0) );
-        bTE(li, mi) = sgn * ( cLm*mL/sqrt(eta0) - sqrt(eta0)*cGe*eG );
+
+% every mode l = 1..lmax, m = -l..l (l-major); images: weight of the solved part's integral
+[ml, mm] = local_modes(lmax);  nm = numel(ml);
+if G == 1
+    cLe = ones(1, nm); cGe = cLe; cLm = cLe; cGm = cLe;
+else
+    [pL, pG] = local_parity(lmax, Rg);                      % G x nm
+    cLe = sig*pL; cGe = sig*pG; cLm = sigm*pL; cGm = sigm*pG;
+end
+needL = cLe ~= 0 | (hasJm & cLm ~= 0);  needG = cGe ~= 0 | (hasJm & cGm ~= 0);
+use = needL | needG;  nu = nnz(use);
+
+% spherical components of the currents times w/r: N x Q each
+wr = w./r;
+[eJr, eJt, eJp] = local_sph(Je, th, ph, wr);
+if hasJm, [mJr, mJt, mJp] = local_sph(Jm, th, ph, wr); end
+
+% INT J . Lambda^(0) and INT J . Gamma^(0), the electric and magnetic currents together
+Jr = eJr; Jt = eJt; Jp = eJp;
+if hasJm, Jr = [Jr, mJr]; Jt = [Jt, mJt]; Jp = [Jp, mJp]; end
+SL = zeros(size(Jr, 2), nu); SG = SL;
+blk = max(1, floor(2e6/(lmax + 1)^2));                     % points per block: bounds the memory
+for i0 = 1:blk:N
+    ii = i0:min(N, i0 + blk - 1);
+    [dL, dG] = local_project(lmax, th(ii), ph(ii), k*r(ii), use, Jr(ii,:), Jt(ii,:), Jp(ii,:));
+    SL = SL + dL;  SG = SG + dG;
+end
+eL = SL(1:Q, :); eG = SG(1:Q, :); mL = zeros(Q, nu); mG = mL;
+if hasJm, mL = SL(Q+1:end, :); mG = SG(Q+1:end, :); end
+sgn = (-1).^(ml(use) + 1);
+tm = sgn .* ( sqrt(eta0)*cLe(use).*eL + cGm(use).*mG/sqrt(eta0) );    % Q x nu
+te = sgn .* ( cLm(use).*mL/sqrt(eta0) - sqrt(eta0)*cGe(use).*eG );
+
+lval = (1:lmax).'; mval = -lmax:lmax; L = numel(lval); M = numel(mval);
+idx = sub2ind([L M], ml, mm + lmax + 1);
+bTM = nan(L*M, Q); bTE = bTM;
+bTM(idx, :) = 0; bTE(idx, :) = 0;                            % forbidden by the symmetry: exactly 0
+bTM(idx(use), :) = tm.'; bTE(idx(use), :) = te.';
+bTM = reshape(bTM, L, M, Q); bTE = reshape(bTE, L, M, Q);
+info = struct('lval', lval, 'mval', mval, 'k', k, 'R', R, 'kR', k*R, 'lmax', lmax, 'n_images', G, ...
+    'Prad', 0.5*reshape(sum(abs(bTM).^2 + abs(bTE).^2, [1 2], 'omitnan'), 1, Q));
+end
+
+function [ml, mm] = local_modes(lmax)
+% (l, m) of every mode, l-major, m = -l..l
+ml = repelem(1:lmax, 2*(1:lmax) + 1);
+mm = cell2mat(arrayfun(@(l) -l:l, 1:lmax, 'UniformOutput', false));
+end
+
+function [SL, SG] = local_project(lmax, th, ph, kr, use, Jr, Jt, Jp)
+% SUM over the points of J . (r*Lambda^(0)_lm) and J . (r*Gamma^(0)_lm), J = (Jr, Jt, Jp) (n x S, already
+% times w/r), for the modes use: S x nnz(use). The radial factors depend on l only and the angular
+% functions are real, so each l is three real-matrix products and no field array is formed.
+th = th(:); ph = ph(:); kr = kr(:); n = numel(th);
+[P, Ps, jh, djh] = local_basis(lmax, th, kr);
+nu = nnz(use); SL = zeros(size(Jr, 2), nu); SG = SL;
+col = 0; first = 0;
+for l = 1:lmax
+    m = -l:l; sel = use(first + (1:2*l+1)); first = first + 2*l + 1;
+    if ~any(sel), continue, end
+    m = m(sel); q = col + (1:numel(m)); col = q(end);
+    [Y, gth, gph] = local_angular(l, m, P, Ps, ph, n);
+    jl1 = 1j^(l+1); Rl = jh(:, l+1)/jl1; dRl = djh(:, l+1)/jl1;
+    a = l*(l+1)./(1j*kr).*Rl; c = dRl/1j;                   % r*Lambda = (a Y, c grad_th Y, c grad_ph Y)
+    SL(:, q) = (Jr.*a).'*Y + (Jt.*c).'*gth + (Jp.*c).'*gph;
+    SG(:, q) = (Jp.*Rl).'*gth - (Jt.*Rl).'*gph;            % r*Gamma = (-R grad_ph Y, R grad_th Y)
+end
+end
+
+function [Y, gth, gph] = local_angular(l, m, P, Ps, ph, n)
+% Ybar_lm, and the angular gradient of Y_lm over sqrt(l(l+1)) (gradYlm), for the orders m: n x numel(m), real
+am = abs(m);
+Pl = reshape(P(:, l+1, am+1), n, []); Psl = reshape(Ps(:, l+1, am+1), n, []);
+dPl = zeros(n, numel(m));                                    % dPbar/dtheta
+for i = 1:numel(m)
+    if am(i) == 0
+        dPl(:, i) = -sqrt(l*(l+1))*P(:, l+1, 2);
+    else
+        a = am(i);
+        dPl(:, i) = (sqrt((l+a)*(l-a+1))*P(:, l+1, a) - sqrt((l-a)*(l+a+1))*P(:, l+1, a+2))/2;
     end
 end
-info = struct('lval', lval, 'mval', mval, 'k', k, 'R', R, 'kR', k*R, 'lmax', lmax, 'n_images', G, ...
-    'Prad', 0.5*(sum(abs(bTM(:)).^2, 'omitnan') + sum(abs(bTE(:)).^2, 'omitnan')));
+ca = cos(am.*ph); sa = sin(am.*ph);
+Phi = (ca.*(m > 0) + sa.*(m < 0))/sqrt(pi) + (m == 0)/sqrt(2*pi);
+dPhi = (-am.*sa.*(m > 0) + am.*ca.*(m < 0))/sqrt(pi);       % dPhi/dphi
+nl = sqrt(l*(l+1));
+Y = Pl.*Phi/nl; gth = dPl.*Phi/nl; gph = Psl.*dPhi/nl;
 end
 
-function [pL, pG] = local_parity(l, m, Rg)
+function [Fr, Ft, Fp, Gt, Gp] = local_fields(lmax, th, ph, kr, use)
+% r*Lambda^(0)_lm (r, theta, phi components) and r*Gamma^(0)_lm (theta, phi) at the points,
+% for the modes use (logical over local_modes' order): n x nnz(use) each. The same functions as
+% Spherical_Mode_Field_Longitudinal / _Transverse with prop_dir "0".
+th = th(:); ph = ph(:); kr = kr(:); n = numel(th);
+[P, Ps, jh, djh] = local_basis(lmax, th, kr);
+nu = nnz(use); Fr = zeros(n, nu); Ft = Fr; Fp = Fr; Gt = Fr; Gp = Fr;
+col = 0; first = 0;
+for l = 1:lmax
+    m = -l:l; sel = use(first + (1:2*l+1)); first = first + 2*l + 1;
+    if ~any(sel), continue, end
+    m = m(sel); q = col + (1:numel(m)); col = q(end);
+    [Y, gth, gph] = local_angular(l, m, P, Ps, ph, n);
+    jl1 = 1j^(l+1); Rl = jh(:, l+1)/jl1; dRl = djh(:, l+1)/jl1;
+    Fr(:, q) = (l*(l+1)./(1j*kr).*Rl).*Y;
+    Ft(:, q) = (dRl/1j).*gth;
+    Fp(:, q) = (dRl/1j).*gph;
+    Gt(:, q) = -Rl.*gph;
+    Gp(:, q) = Rl.*gth;
+end
+end
+
+function [P, Ps, jh, djh] = local_basis(lmax, th, kr)
+% normalised Legendre functions and Riccati-Bessel functions at the points (th, kr columns)
+n = numel(th);
+xc = cos(th); s = sin(th);
+% normalised Legendre Pbar_l^m(cos theta) and Pbar_l^m/sin(theta) (m >= 1), as NormalizedLegendre:
+% (point, l+1, m+1), m up to lmax+1 (zero) for the theta derivative
+P = zeros(n, lmax+1, lmax+2); Ps = P;
+cm = sqrt(1/2); spow = ones(n, 1);
+for m = 0:lmax
+    if m == 0
+        cur = cm*ones(n, 1); curs = zeros(n, 1);
+    else
+        cm = cm*sqrt((2*m+1)/(2*m));
+        if m >= 2, spow = spow.*s; end
+        curs = cm*spow; cur = curs.*s;                       % Pbar_m^m = cm s^m
+    end
+    P(:, m+1, m+1) = cur; Ps(:, m+1, m+1) = curs;
+    prev = zeros(n, 1); prevs = prev;
+    for l = m+1:lmax
+        a = sqrt((4*l^2 - 1)/(l^2 - m^2)); b = sqrt(((l-1)^2 - m^2)/(4*(l-1)^2 - 1));
+        nxt = a*(xc.*cur - b*prev); nxts = a*(xc.*curs - b*prevs);
+        prev = cur; cur = nxt; prevs = curs; curs = nxts;
+        P(:, l+1, m+1) = cur; Ps(:, l+1, m+1) = curs;
+    end
+end
+% Riccati-Bessel jhat_l(kr) and its derivative, l = 0..lmax (sphericalRicatti_j, _j_prime)
+jh = zeros(n, lmax+1); djh = jh;
+for l = 0:lmax
+    jh(:, l+1) = 1.253314137315500*sqrt(kr).*besselj(l + 0.5, kr);
+end
+for l = 1:lmax
+    djh(:, l+1) = jh(:, l) - l*jh(:, l+1)./kr;
+end
+end
+
+function [pL, pG] = local_parity(lmax, Rg)
 % Parity of r*Lambda^(0)_lm and r*Gamma^(0)_lm under each reflection: F(R r) = p R F(r),
-% read off at three generic points (the functions are exactly even or odd).
+% read off at three generic points (the functions are exactly even or odd). G x nm.
 persistent cache
-key = sprintf('%d_%d_%s', l, m, mat2str(round(Rg(:).')));
+key = sprintf('%d|%s', lmax, sprintf('%d,', round(Rg(:))));
 if isempty(cache), cache = containers.Map(); end
-if isKey(cache, key), v = cache(key); pL = v(1,:); pG = v(2,:); return, end
-G = size(Rg, 3); pL = zeros(1, G); pG = zeros(1, G);
+if isKey(cache, key), v = cache(key); pL = v{1}; pG = v{2}; return, end
+G = size(Rg, 3); nm = lmax*(lmax + 2); pL = zeros(G, nm); pG = pL;
 P0 = [0.37 0.51 0.29; -0.61 0.23 0.47; 0.18 -0.44 -0.73];            % rows: points (|r| < 1)
 for g = 1:G
-    P1 = P0*Rg(:,:,g).';
-    [a, b] = local_cart(l, m, P0); [c, d] = local_cart(l, m, P1);
-    RA = a*Rg(:,:,g).'; RB = b*Rg(:,:,g).';
-    sL = real(sum(conj(RA).*c, 'all'))/sum(abs(a).^2, 'all');
-    sG = real(sum(conj(RB).*d, 'all'))/sum(abs(b).^2, 'all');
-    assert(abs(abs(sL) - 1) < 1e-8 && abs(abs(sG) - 1) < 1e-8, ...
+    [a, b] = local_cart(lmax, P0); [c, d] = local_cart(lmax, P0*Rg(:,:,g).');
+    Ra = local_rot(a, Rg(:,:,g)); Rb = local_rot(b, Rg(:,:,g));
+    sL = real(sum(conj(Ra).*c, [1 3]))./sum(abs(a).^2, [1 3]);
+    sG = real(sum(conj(Rb).*d, [1 3]))./sum(abs(b).^2, [1 3]);
+    assert(all(abs(abs(sL) - 1) < 1e-8) && all(abs(abs(sG) - 1) < 1e-8), ...
         'compute_mode_coeffs_currents: the symmetry is not a reflection symmetry of the modes.');
-    pL(g) = round(sL); pG(g) = round(sG);
+    pL(g, :) = round(sL); pG(g, :) = round(sG);
 end
-cache(key) = [pL; pG];
+cache(key) = {pL, pG};
 end
 
-function [Fc, Gc] = local_cart(l, m, P)
-% r*Lambda^(0) and r*Gamma^(0) at points P (rows), Cartesian components
+function [Fc, Gc] = local_cart(lmax, P)
+% r*Lambda^(0) and r*Gamma^(0) of every mode at points P (rows): points x modes x Cartesian component
 r = vecnorm(P, 2, 2); th = acos(P(:,3)./r); ph = mod(atan2(P(:,2), P(:,1)), 2*pi);
-[Fp, Ft, Fr] = Spherical_Mode_Field_Longitudinal(l, m, "0", th, ph, 1.3*r);
-[Gp, Gt] = Spherical_Mode_Field_Transverse(l, m, "0", th, ph, 1.3*r);
+[Fr, Ft, Fp, Gt, Gp] = local_fields(lmax, th, ph, 1.3*r, true(1, lmax*(lmax + 2)));
 st = sin(th); ct = cos(th); sp = sin(ph); cp = cos(ph);
-toc = @(vr, vt, vp) [vr.*st.*cp + vt.*ct.*cp - vp.*sp, vr.*st.*sp + vt.*ct.*sp + vp.*cp, vr.*ct - vt.*st];
+toc = @(vr, vt, vp) cat(3, vr.*st.*cp + vt.*ct.*cp - vp.*sp, vr.*st.*sp + vt.*ct.*sp + vp.*cp, vr.*ct - vt.*st);
 Fc = toc(Fr, Ft, Fp); Gc = toc(0*Gt, Gt, Gp);
 end
 
-function [Jr, Jt, Jp] = local_sph(J, th, ph)
+function V = local_rot(V, Rm)
+% R applied to the vectors V(:, :, 1:3)
+V = reshape(reshape(V, [], 3)*Rm.', size(V));
+end
+
+function [Jr, Jt, Jp] = local_sph(J, th, ph, wr)
+% spherical components of J (N x 3 x Q) times wr: N x Q each
+N = size(J, 1); Q = size(J, 3);
+Jx = reshape(J(:,1,:), N, Q); Jy = reshape(J(:,2,:), N, Q); Jz = reshape(J(:,3,:), N, Q);
 st = sin(th); ct = cos(th); sp = sin(ph); cp = cos(ph);
-Jr =  J(:,1).*st.*cp + J(:,2).*st.*sp + J(:,3).*ct;
-Jt =  J(:,1).*ct.*cp + J(:,2).*ct.*sp - J(:,3).*st;
-Jp = -J(:,1).*sp     + J(:,2).*cp;
+Jr = wr.*( Jx.*st.*cp + Jy.*st.*sp + Jz.*ct);
+Jt = wr.*( Jx.*ct.*cp + Jy.*ct.*sp - Jz.*st);
+Jp = wr.*(-Jx.*sp     + Jy.*cp);
 end

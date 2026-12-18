@@ -26,6 +26,9 @@ function C = ReadEFIE_currents(ant, f, opts)
 %                compute_mode_coeffs_currents' symmetry option (1/G of the points,
 %                forbidden modes exactly zero); "explicit": the images' moments are
 %                generated and C.sym is empty. Both give the whole structure's modes.
+%   'Currents' : the MoM solution already at hand, n_unk x P x nf (A per port volt, the
+%                design's unknowns, as fd_currents(...)/eta0 and C.J return it): no new solve.
+%                MATLAB_EFIE's antenna_spherical_modes saves it (sm.currents.J).
 %
 %   Output struct C:
 %     .freq    (1 x nf) frequencies in Hz
@@ -33,6 +36,8 @@ function C = ReadEFIE_currents(ant, f, opts)
 %     .port_names (1 x P)
 %     .pos     (N x 3) moment positions in m (origin = the design's origin)
 %     .moment  (N x 3 x P x nf) current moments in A m, per volt at each port
+%     .J       (n_unk x P x nf) the MoM solution on the design's unknowns (A per port volt),
+%              for 'Currents' in a later call
 %     .kind    (N x 1) "wire" or "sheet"
 %     .a       radius (m) of the origin-centred sphere through the farthest point
 %     .n_images number of copies of the solved structure (symmetry images)
@@ -60,6 +65,7 @@ arguments
     opts.EFIERoot (1,1) string = ""
     opts.FeedPort (1,1) double {mustBeInteger, mustBePositive} = 1
     opts.Images (1,1) string {mustBeMember(opts.Images, ["symmetry", "explicit"])} = "symmetry"
+    opts.Currents double = []
 end
 if strlength(opts.EFIERoot) > 0
     evalc('run(fullfile(opts.EFIERoot, "simulink", "setup_antenna_tools.m"))');
@@ -77,7 +83,13 @@ nf = numel(f);
 [cm, pv, info] = antenna_modes(ant, k_lu(end), Track=false);
 w = cm.wire;  sym = w.sym;  B = full(pv.B);  P = size(B, 2);  pf = pv.port_factor(:);
 if opts.FeedPort > P, error('ReadEFIE_currents:feed', 'FeedPort = %d, but the design has %d port(s).', opts.FeedPort, P); end
-Jn = fd_currents(info, k_lu, B./pf.')/eta0;      % n_unk x P x nf: currents (A) per port volt
+if isempty(opts.Currents)
+    Jn = fd_currents(info, k_lu, B./pf.')/eta0;  % n_unk x P x nf: currents (A) per port volt
+else
+    Jn = opts.Currents;
+    assert(size(Jn, 2) == P && size(Jn, 3) == nf, 'ReadEFIE_currents:currents', ...
+        'Currents must be n_unk x %d x %d (ports x frequencies), as fd_currents returns them.', P, nf);
+end
 kappa = sym.n_images/sym.power_div;               % terminals with their copies
 Y = zeros(P, P, nf);
 for i = 1:nf
@@ -142,7 +154,7 @@ if isfield(ant, 'sheet_ports') && ~isempty(ant.sheet_ports)
     for q = 1:numel(sp), pp = [pp; sp{q}]; end %#ok<AGROW>
 end
 pp = pp*Lu;
-C = struct('freq', f/ant.time_unit, 'k', k_lu/Lu, 'port_names', names, 'pos', pos, ...
+C = struct('freq', f/ant.time_unit, 'k', k_lu/Lu, 'port_names', names, 'pos', pos, 'J', Jn, ...
     'moment', mom*Lu, 'kind', [repmat("wire", n_wq, 1); repmat("sheet", n_sq, 1)], ...
     'a', max([0; vecnorm(pos, 2, 2)]), 'n_images', G, 'power_div', sym.power_div, 'Y', Y, 'port_points', pp, 'sym', []);
 if use_sym, C.sym = struct('R', sym.R, 'sigma', reshape(sym.sigma, 1, [])); end

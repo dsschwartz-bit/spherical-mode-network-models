@@ -40,12 +40,11 @@ else
 end
 nf = numel(C.freq);  P = numel(C.port_names);  N = size(C.pos, 1);
 bTM = nan(lmax, 2*lmax + 1, P, nf);  bTE = bTM;  Prad = zeros(P, nf);  kR = zeros(1, nf);
-for i = 1:nf
-    for p = 1:P
-        [tm, te, info] = compute_mode_coeffs_currents(C.pos, ones(N, 1), C.moment(:, :, p, i), [], C.freq(i), lmax, C.sym);
-        bTM(:, :, p, i) = tm;  bTE(:, :, p, i) = te;  Prad(p, i) = info.Prad;
-    end
-    kR(i) = info.kR;
+pool = gcp('nocreate');  workers = 0;  if ~isempty(pool), workers = pool.NumWorkers; end   % an open pool only
+pos = C.pos;  mom = C.moment;  freq = C.freq;  csym = C.sym;
+parfor (i = 1:nf, workers)                       % every port at once: the mode functions once per frequency
+    [tm, te, info] = compute_mode_coeffs_currents(pos, ones(N, 1), mom(:, :, :, i), [], freq(i), lmax, csym);
+    bTM(:, :, :, i) = tm;  bTE(:, :, :, i) = te;  Prad(:, i) = info.Prad(:);  kR(i) = info.kR;
 end
 out = rmfield(C, 'moment');
 out.time = toc(t0);  out.lval = (1:lmax).';  out.Prad_physical = Prad/C.power_div;  out.mval = -lmax:lmax;  out.Prad = Prad;  out.kR = kR;
