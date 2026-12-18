@@ -87,9 +87,12 @@ Pin_HFSS = Pin_HFSS * 2^num_symmetry_boundaries;   % corrected for symmetry boun
 % applies jl1 = (1j)^(l+1).
 use_jl1_convention = true;
 
-% true: apply exp(-j*k*a) to move the S-parameter reference plane from each
-% port's feed to r = antenna_apothem. false: reference stays at the feeds.
-apply_ka_deembedding = false;
+% true (default): multiply the port-to-mode coupling by exp(-j*k*a), so the mode
+% ports' phase reference is the sphere r = a enclosing the antenna (a = antenna apothem):
+% the S-parameters are then causal (needed by the rational fit and the
+% time-domain models). false: reference at the origin (the near side of the
+% antenna then radiates before t = 0).
+apply_ka_deembedding = true;
 
 % SnP port ordering (mode ports):
 %   'peak_freq'  - by frequency of peak |T_lm|, ascending

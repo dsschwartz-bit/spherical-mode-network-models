@@ -17,13 +17,19 @@ Communications* (see [Citing](#citing)).
 
 ### What it does
 
-- **Imports full-wave results** from Altair FEKO (near fields, far fields or spherical-mode Q
-  coefficients), CST Studio Suite and Ansys HFSS (far fields per port).
+- **Imports full-wave results** from Altair FEKO (near fields, far fields, spherical-mode Q
+  coefficients or surface currents), CST Studio Suite and Ansys HFSS (far fields per port), and
+  solves designs of the MATLAB_EFIE toolbox with its frequency-domain MoM (currents).
 - **Extracts spherical-mode coefficients** by inner-product integration over the sphere. It
   ranks the (l, m, TE/TM) modes by how much power each couples to the feed and keeps the dominant
   ones. The coefficients can also be computed directly from the antenna's surface currents
   (FEKO `.out` current tables, treated as continuous RWG currents), via the reciprocity
-  integral with the regular standing waves (`use_currents_method` in the FEKO workflows).
+  integral with the regular standing waves (`use_currents_method` in the FEKO workflows), or from
+  the currents of the frequency-domain MoM of the MATLAB_EFIE toolbox (`mode_coeffs_from_EFIE_currents`).
+  Symmetry planes are applied through the modes' parity (so the modes a plane forbids are
+  exactly zero and not computed, e.g. a PEC xy plane keeps only TM with l+m odd and TE with l+m even),
+  and an infinite ground plane through
+  its image currents (the expansion of the antenna and its image, physical above the ground).
 - **Builds the spherical-mode network** for single-port antennas, or multi-port antennas with
   internal load ports. It also compares the modal wave impedances with their Chu
   equivalent ladder circuits.
@@ -40,10 +46,10 @@ Communications* (see [Citing](#citing)).
 Typical flow:
 
 ```
-FEKO / CST / HFSS export ─► spherical-mode expansion ─► S-parameter network (.sNp)
-                                                          ├─► rational fit ─► SPICE
-                                                          ├─► Keysight ADS Tx–Rx link
-                                                          └─► Simulink Tx–Rx link / Tx radiated field
+FEKO / CST / HFSS export, MATLAB_EFIE MoM ─► spherical-mode expansion ─► S-parameter network (.sNp)
+                                                                           ├─► rational fit ─► SPICE
+                                                                           ├─► Keysight ADS Tx–Rx link
+                                                                           └─► Simulink Tx–Rx link / Tx radiated field
 ```
 
 ## Workflow
@@ -68,19 +74,19 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 
 | Folder | Contents |
 |---|---|
-| `matlab/workflows/` | Entry-point scripts: mode extraction for FEKO (single port, load ports, Q-only), CST and HFSS; modal impedances; rational fitting; Simulink link, pulse-driven Tx and OOK (`ook/`) simulations |
+| `matlab/workflows/` | Entry-point scripts: mode extraction for FEKO (single port, load ports, Q-only), CST, HFSS and the MATLAB_EFIE MoM (`general_vector_spherical_modes_EFIE`, from its currents); modal impedances; rational fitting; Simulink link, pulse-driven Tx and OOK (`ook/`) simulations |
 | `matlab/sphmodes/` | Spherical harmonics, vector spherical waves (`Spherical_Mode_Field_Longitudinal` = r·Λ, `Spherical_Mode_Field_Transverse` = r·Γ), mode-coefficient extraction from fields or currents (`mode_expansion/`) |
 | `matlab/bessel_functions/` | Spherical Bessel/Hankel and Riccati–Bessel functions and derivatives |
 | `matlab/simulink/` | Simulink Tx–Rx link builder (RF Blockset or Simscape) and Tx radiated-field simulation |
 | `matlab/rotation/` | Vector-field and coordinate rotations |
-| `matlab/io/` | Readers for FEKO (`.out`, `.efe`, `.hfe`, `.ffe`, `.sph`, `.cfx`), TICRA `.sph`, HFSS and CST exports (fields, port and time signals); ADS MDF writer and CSV readers (`io/ads`) |
+| `matlab/io/` | Readers for FEKO (`.out` incl. surface currents, `.efe`, `.hfe`, `.ffe`, `.sph`, `.cfx`), TICRA `.sph`, HFSS and CST exports (fields, port and time signals); MATLAB_EFIE MoM currents (`io/efie`); ADS MDF writer and CSV readers (`io/ads`) |
 | `matlab/snp/` | Touchstone utilities, causality checks, rational-fit netlist post-processing |
 | `matlab/analytic/bicon/` | Analytic biconical-antenna model, incl. conical harmonics (`conical/`) |
 | `matlab/plotting/` | Field comparison plots |
 | `python/ads/` | Keysight ADS Python-console scripts that build the circuit cells and link schematics |
 | `python/hfss/` | HFSS script (`ExportFarFields.py`) that exports the per-port far fields read by the HFSS workflow |
 | `mathematica/` | Wolfram Language scripts generating the equation tables in `mathematica/tables/` |
-| `validation/` | Comparisons and plots: FEKO vs ADS, CST vs ADS (incl. time domain and OOK), Simulink vs CST/ADS; mode coefficients from FEKO currents (`feko_currents/`) |
+| `validation/` | Comparisons and plots: FEKO vs ADS, CST vs ADS (incl. time domain and OOK), Simulink vs CST/ADS; mode coefficients from FEKO and MATLAB_EFIE currents (`feko_currents/`, `efie_currents/`) |
 | `docs/` | Workflow block diagrams (`docs/workflows`) and an interactive repository map (`docs/repo_tree.html`) |
 | `tests/` | Verification scripts for the Bessel functions, harmonics, rotations, vector spherical waves (`test_Lambda_Gamma`, `test_recon_maxwell`) and mode extraction (`test_mode_coeffs_currents`) |
 | `third_party/` | Code by other authors, with original attribution — see `third_party/README.md` |
@@ -93,6 +99,7 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 - Keysight ADS with its Python design-environment API, for `python/ads`.
 - Ansys HFSS (Electronics Desktop) to export far fields with `python/hfss/ExportFarFields.py`, for the HFSS workflow.
 - Wolfram Mathematica only to regenerate `mathematica/tables` (generated tables are included).
+- The MATLAB_EFIE toolbox only for importing its MoM currents (`matlab/io/efie`).
 - Simulation data from FEKO, CST or HFSS. No simulation data is included in this repository.
 
 ## Getting started

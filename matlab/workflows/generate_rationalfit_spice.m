@@ -45,11 +45,16 @@ error_metric="absolute";
 n_worst=3;
 % Also plot the antenna ports (S11, S22, S21, S12) regardless of fit error.
 always_plot_antenna_ports=true;
-% Fitting function: "rational" = rational() (RF Toolbox R2020a+, usually
-% fewer poles for the same error), "rationalfit" = rationalfit(). If the
-% rational() fit has a relative error above fallback_dB in any entry, the
-% fit is redone with rationalfit().
-fit_method="rational";
+% Fitting function:
+%   "best"        - fit with both rational() and rationalfit() and keep the better:
+%                   if both meet fallback_dB in every entry, the one with fewer
+%                   poles (then the lower worst error); otherwise the one with the
+%                   lower worst-entry error. A comparison is printed.
+%   "rational"    - rational() (RF Toolbox R2020a+; often fewer poles); refit with
+%                   rationalfit() if an entry's relative error exceeds fallback_dB
+%   "rationalfit" - rationalfit() only (vector fitting; works best with the mode
+%                   ports referred to the enclosing sphere, apply_ka_deembedding = true)
+fit_method="best";
 max_poles=100;                % pole cap (rational: MaxPoles; rationalfit: NPoles=[1 max_poles])
 % Worst relative entry error, 10*log10(sum|fit-data|^2/sum|data|^2) (all-zero
 % entries ignored), above which the rational() fit is rejected.
@@ -57,47 +62,62 @@ fallback_dB=tolerance_dB+10;  % e.g. -30 dB for a -40 dB tolerance
 
 %% Rational fit
 fit_rel_err=@(R) local_worst_rel_err(R,S);
+fit_with=@(m) local_fit(m,S,tolerance_dB,pole_sharing,max_poles);
 switch fit_method
+    case "best"
+        C=struct('method',{"rational","rationalfit"},'R',[],'errdB',[],'worst',Inf,'ij',[NaN NaN],'np',Inf,'msg',"");
+        for c=1:2
+            try
+                [C(c).R,C(c).errdB]=fit_with(C(c).method);
+                [C(c).worst,C(c).ij]=fit_rel_err(C(c).R);
+                C(c).np=local_n_poles(C(c).R,pole_sharing,S.NumPorts);
+            catch ME
+                C(c).msg=string(ME.message);
+            end
+        end
+        ok=[C.worst]<=fallback_dB;
+        if all(ok)
+            [~,c]=min([C.np]+1e-6*[C.worst]);          % fewer poles, then lower error
+            why="both meet the "+fallback_dB+" dB limit: fewer poles";
+        else
+            [~,c]=min([C.worst]);
+            why="lower worst-entry error";
+        end
+        fprintf('Fit comparison (pole sharing "%s"):\n',pole_sharing);
+        for k=1:2
+            if strlength(C(k).msg)>0
+                fprintf('  %-12s failed: %s\n',C(k).method,C(k).msg);
+            else
+                fprintf('  %-12s %4d poles, worst entry S_{%d,%d} relative error %6.1f dB%s\n',C(k).method,C(k).np,C(k).ij(1),C(k).ij(2),C(k).worst,repmat(' <- kept',1,k==c));
+            end
+        end
+        if ~isfinite(C(c).worst), error('Both rational() and rationalfit() failed (see above).'); end
+        fprintf('  kept %s (%s).\n',C(c).method,why);
+        Rfit=C(c).R; Rfit_errordB=C(c).errdB; fit_method=C(c).method; worst_dB=C(c).worst; worst_ij=C(c).ij;
+        clearvars C
     case "rational"
-        [Rfit,Rfit_errordB]=rational(S,...
-            "Tolerance",tolerance_dB,"TendsToZero",true,...
-            "PoleSharing",pole_sharing,"MaxPoles",max_poles);
+        [Rfit,Rfit_errordB]=fit_with("rational");
         [worst_dB,worst_ij]=fit_rel_err(Rfit);
         fprintf('rational(), pole sharing "%s": worst entry S_{%d,%d}, relative error %.1f dB (fallback above %.1f dB).\n',...
             pole_sharing,worst_ij(1),worst_ij(2),worst_dB,fallback_dB);
         if worst_dB>fallback_dB
             warning('rational() fit inaccurate (S_{%d,%d}: %.1f dB > %.1f dB): refitting with rationalfit().',worst_ij(1),worst_ij(2),worst_dB,fallback_dB);
             fit_method="rationalfit";
+            [Rfit,Rfit_errordB]=fit_with("rationalfit");
+            [worst_dB,worst_ij]=fit_rel_err(Rfit);
+            fprintf('rationalfit(), pole sharing "%s": worst entry S_{%d,%d}, relative error %.1f dB.\n',pole_sharing,worst_ij(1),worst_ij(2),worst_dB);
         end
     case "rationalfit"
+        [Rfit,Rfit_errordB]=fit_with("rationalfit");
+        [worst_dB,worst_ij]=fit_rel_err(Rfit);
+        fprintf('rationalfit(), pole sharing "%s": worst entry S_{%d,%d}, relative error %.1f dB.\n',pole_sharing,worst_ij(1),worst_ij(2),worst_dB);
     otherwise
-        error('fit_method must be "rational" or "rationalfit".');
-end
-if fit_method=="rationalfit"
-    [Rfit,Rfit_errordB]=rationalfit(S,...
-        "Tolerance",tolerance_dB,...
-        "TendsToZero",true,"IterationLimit",[4 100],...
-        "PoleSharing",pole_sharing,"NPoles",[1 max_poles]);
-    [worst_dB,worst_ij]=fit_rel_err(Rfit);
-    fprintf('rationalfit(), pole sharing "%s": worst entry S_{%d,%d}, relative error %.1f dB.\n',pole_sharing,worst_ij(1),worst_ij(2),worst_dB);
+        error('fit_method must be "best", "rational" or "rationalfit".');
 end
 Rfit_errordB=max(Rfit_errordB(:));   % one number (rational() returns one per entry / column without shared poles)
 
 % Number of distinct poles (entries sharing a pole set each carry a copy, so do not sum over all entries):
-if isa(Rfit,'rational')
-    P=Rfit.Poles;
-    switch pole_sharing
-        case "All",    n_poles=numel(P);
-        case "Column", n_poles=sum(cellfun(@numel,P(1,:)));
-        otherwise,     n_poles=sum(cellfun(@numel,P(:)));
-    end
-else
-    switch pole_sharing
-        case "All",    n_poles=numel(Rfit(1,1).A);
-        case "Column", n_poles=sum(arrayfun(@(j) numel(Rfit(1,j).A),1:S.NumPorts));
-        otherwise,     n_poles=sum(arrayfun(@(r) numel(r.A),Rfit(:)));
-    end
-end
+n_poles=local_n_poles(Rfit,pole_sharing,S.NumPorts);
 fprintf('%s, pole sharing "%s": %d distinct poles in total, fit error %.1f dB.\n',fit_method,pole_sharing,n_poles,Rfit_errordB);
 
 resp=freqresp(Rfit,S.Frequencies);
@@ -223,4 +243,33 @@ function [worst_dB,worst_ij]=local_worst_rel_err(R,S)
 H=freqresp(R,S.Frequencies);  D=S.Parameters;
 den=sum(abs(D).^2,3);  E=10*log10(sum(abs(H-D).^2,3)./den);  E(den==0)=-Inf;
 [worst_dB,k]=max(E(:));  [i,j]=ind2sub(size(E),k);  worst_ij=[i j];
+end
+
+function [Rfit,errdB]=local_fit(method,S,tolerance_dB,pole_sharing,max_poles)
+% one fit with rational() or rationalfit(), the script's settings
+if method=="rational"
+    [Rfit,errdB]=rational(S,"Tolerance",tolerance_dB,"TendsToZero",true,...
+        "PoleSharing",pole_sharing,"MaxPoles",max_poles);
+else
+    [Rfit,errdB]=rationalfit(S,"Tolerance",tolerance_dB,"TendsToZero",true,...
+        "IterationLimit",[4 100],"PoleSharing",pole_sharing,"NPoles",[1 max_poles]);
+end
+end
+
+function n=local_n_poles(Rfit,pole_sharing,nports)
+% distinct poles of a rational() or rationalfit() result
+if isa(Rfit,'rational')
+    P=Rfit.Poles;
+    switch pole_sharing
+        case "All",    n=numel(P);
+        case "Column", n=sum(cellfun(@numel,P(1,:)));
+        otherwise,     n=sum(cellfun(@numel,P(:)));
+    end
+else
+    switch pole_sharing
+        case "All",    n=numel(Rfit(1,1).A);
+        case "Column", n=sum(arrayfun(@(j) numel(Rfit(1,j).A),1:nports));
+        otherwise,     n=sum(arrayfun(@(r) numel(r.A),Rfit(:)));
+    end
+end
 end

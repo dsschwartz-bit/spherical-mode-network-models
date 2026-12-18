@@ -67,4 +67,29 @@ fprintf('z dipole power: modes %.10e, analytic eta0 k^2/(12 pi) = %.10e (rel %.1
 assert(worst < 1e-8, 'modal far field differs from the exact far field of the sources');
 assert(worstP < 1e-3, 'modal power differs from the far-field power');   % limited by the theta/phi quadrature
 assert(abs(info.Prad-P0)/P0 < 1e-12, 'dipole power wrong');
+% symmetry planes: random electric and magnetic currents in the solved part, against the
+% same structure with its images generated explicitly (image g: position R_g r, electric
+% current sigma_g R_g Je, magnetic current sigma_g det(R_g) R_g Jm)
+rng(7); n = 25;
+p0 = [abs(randn(n,1)), randn(n,1), abs(randn(n,1))]*0.1;      % x >= 0, z >= 0
+Je0 = randn(n,3) + 1j*randn(n,3); Jm0 = (randn(n,3) + 1j*randn(n,3))*100; w0 = rand(n,1);
+Rx = diag([-1 1 1]); Rz = diag([1 1 -1]);
+S = {struct('R', cat(3, eye(3), Rz), 'sigma', [1 -1]), ...                   % PEC-like plane z = 0
+     struct('R', cat(3, eye(3), Rx, Rz, Rx*Rz), 'sigma', [1 1 -1 -1])};      % PMC-like x = 0, PEC-like z = 0
+worstS = 0;
+for s = 1:numel(S)
+    sy = S{s}; P = []; E = []; Mm = []; W = [];
+    for g = 1:size(sy.R, 3)
+        Rg = sy.R(:,:,g); dg = round(det(Rg));
+        P = [P; p0*Rg]; E = [E; sy.sigma(g)*Je0*Rg]; Mm = [Mm; sy.sigma(g)*dg*Jm0*Rg]; W = [W; w0]; %#ok<AGROW>
+    end
+    [aTM, aTE] = compute_mode_coeffs_currents(P, W, E, Mm, f, 6);
+    [bTM2, bTE2, inf2] = compute_mode_coeffs_currents(p0, w0, Je0, Jm0, f, 6, sy);
+    x = [aTM(:); aTE(:)]; y = [bTM2(:); bTE2(:)]; q = ~isnan(x);
+    e = max(abs(x(q) - y(q)))/max(abs(x(q)));
+    fprintf('symmetry, %d images: max diff vs explicit images %.2e of max|b|; %d of %d modes exactly zero\n', ...
+        inf2.n_images, e, nnz(y(q) == 0), nnz(q));
+    worstS = max(worstS, e);
+end
+assert(worstS < 1e-12, 'symmetry option differs from explicit images');
 disp('test_mode_coeffs_currents: all checks passed');

@@ -81,8 +81,9 @@ snp_use_Q = false;   % placeholder; overwritten below
 %                       currents request, with surface charges), by the
 %                       reciprocity integral (compute_mode_coeffs_currents_FEKO);
 %                       averaged with the vector/FF psi. currents_quadrature
-%                       points per triangle (7, 3, or 1 = centroid). Not for
-%                       infinite ground planes or wire-segment currents.
+%                       points per triangle (7, 3, or 1 = centroid). Over an
+%                       infinite ground plane the image currents are included
+%                       (antenna-plus-image expansion). Not for wire-segment currents.
 use_vector_method = true;
 use_FF_method = true;
 use_Q_method = true;
@@ -102,9 +103,12 @@ snp_order_method = 'mode_index';
 % use the same convention.
 use_jl1_convention = true;
 
-% true: multiply the port-to-mode coupling by exp(-j*k*a), moving the mode
-% reference plane to r = a (antenna apothem). false: no de-embedding phase.
-apply_ka_deembedding = false;
+% true (default): multiply the port-to-mode coupling by exp(-j*k*a), so the mode
+% ports' phase reference is the sphere r = a enclosing the antenna (a = antenna apothem):
+% the S-parameters are then causal (needed by the rational fit and the
+% time-domain models). false: reference at the origin (the near side of the
+% antenna then radiates before t = 0).
+apply_ka_deembedding = true;
 
 % DC (0 Hz) point of the SnP export, per internal port (validated below):
 %   'parallel_loads' - DC resistance = parallel combination of the other
@@ -272,10 +276,6 @@ midx_0 = find(mval == 0);
 port_data = cell(1, num_internal);
 % Currents: the .out file is read and integrated once for all ports.
 cu_all = [];
-if use_currents_method && isfield(symmetry_planes, 'physical_gnd') && symmetry_planes.physical_gnd
-    fprintf('general_vector_spherical_modes_loadports: infinite ground plane -- the currents method does not include image currents and is skipped.\n');
-    use_currents_method = false;
-end
 if use_currents_method
     if contains(fileread(fileprefix+".out"), 'CURRENT DENSITY VECTOR ON TRIANGLES')
         cu_all = mode_coeffs_from_FEKO_currents(fileprefix+".out", lmax, 'Quadrature', currents_quadrature);

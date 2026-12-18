@@ -12,6 +12,9 @@ function C = ReadFEKOout_currents(outfile)
 %
 %   Output struct C:
 %     .file
+%     .ground     infinite ground plane: struct('type', "PEC" or "PMC", 'z', z in m),
+%                 or [] if none (FEKO prints only the physical currents; the image
+%                 currents are added by mode_coeffs_from_FEKO_currents)
 %     .triangles  .index (N x 1), .label (N x 1 string),
 %                 .vertices (N x 3 x 3: triangle, xyz, vertex 1..3),
 %                 .normal (N x 3), .area (N x 1, m^2), .centroid (N x 3)
@@ -44,16 +47,13 @@ function C = ReadFEKOout_currents(outfile)
 %
 %   Only metallic-triangle currents are read. Wire-segment currents are not.
 %   Symmetry: FEKO prints currents on every triangle of the full mesh, so no
-%   unfolding is needed; an infinite ground plane (image currents) is NOT
-%   accounted for and a warning is given if one is detected.
+%   unfolding is needed. An infinite ground plane is reported in .ground; its
+%   image currents are not part of the tables.
 
 t = splitlines(string(fileread(outfile)));
 C = struct('file', string(outfile), 'triangles', local_triangles(t), 'tables', []);
 
-if any(contains(t, ["INFINITE GROUND PLANE", "infinite ground plane", "Infinite ground plane"]))
-    warning('ReadFEKOout_currents:groundplane', ...
-        'An infinite ground plane appears in %s: its image currents are not included.', outfile);
-end
+C.ground = local_ground(t);
 
 % header lines that label each table
 iFreq = find(contains(t, "FREQ ="));
@@ -156,6 +156,22 @@ Rz = [cos(a(3)) -sin(a(3)) 0; sin(a(3)) cos(a(3)) 0; 0 0 1];
 R = Rz*Ry*Rx;
 T.k_prop_rot = (R*T.k_prop.').';
 T.E0_rot     = (R*T.E0.').';
+end
+
+function gnd = local_ground(t)
+% "AN INFINITE GROUND PLANE IS PRESENT" followed by "Perfect electric (magnetic)
+% conductor plane ... z = ..." (as ReadFEKOout reads it)
+gnd = [];
+i = find(contains(t, "AN INFINITE GROUND PLANE IS PRESENT"), 1);
+if isempty(i), return, end
+j = i + find(strlength(strtrim(t(i+1:min(i+6, end)))) > 0, 1);
+if isempty(j), return, end
+z = str2double(regexp(t(j), 'z\s*=\s*([\dE+\-\.]+)', 'tokens', 'once'));
+if contains(t(j), "electric"), typ = "PEC"; elseif contains(t(j), "magnetic"), typ = "PMC"; else, typ = ""; end
+if strlength(typ) == 0 || isnan(z)
+    warning('ReadFEKOout_currents:groundplane', 'Unrecognised ground-plane line: %s', strtrim(t(j))); return
+end
+gnd = struct('type', typ, 'z', z);
 end
 
 function j = local_last(idx, h)

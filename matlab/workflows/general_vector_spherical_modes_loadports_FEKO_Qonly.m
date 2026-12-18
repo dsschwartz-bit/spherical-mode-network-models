@@ -72,9 +72,12 @@ recon_phi   = (-180:1:180) * pi/180;  % (1 x 361)
 % false: the coupling formula applies jl1 = (1j)^(l+1) explicitly.
 use_jl1_convention = true;
 
-% true: multiply the port-to-mode coupling by exp(-j*k*a), moving the mode
-% reference plane to r = a (antenna apothem). false: no de-embedding phase.
-apply_ka_deembedding = false;
+% true (default): multiply the port-to-mode coupling by exp(-j*k*a), so the mode
+% ports' phase reference is the sphere r = a enclosing the antenna (a = antenna apothem):
+% the S-parameters are then causal (needed by the rational fit and the
+% time-domain models). false: reference at the origin (the near side of the
+% antenna then radiates before t = 0).
+apply_ka_deembedding = true;
 
 % Order of the spherical-mode ports in the SnP file:
 %   'peak_freq'  - ascending frequency of peak |T_lm|

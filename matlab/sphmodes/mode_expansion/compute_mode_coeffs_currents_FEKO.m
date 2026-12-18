@@ -27,9 +27,10 @@ function cu = compute_mode_coeffs_currents_FEKO(src, config_name, Freq, lval, mv
 %   label       : name used in printed messages (e.g. the port name)
 %
 %   Needs a FEKO currents request on the metallic triangles, printed to the
-%   .out file (with the surface charges, for the RWG quadrature). Wire-segment
-%   currents and infinite ground planes are not handled; use the field methods
-%   for those.
+%   .out file (with the surface charges, for the RWG quadrature). Over an
+%   infinite ground plane the image currents are included (the expansion of the
+%   antenna and its image, see mode_coeffs_from_FEKO_currents). Wire-segment
+%   currents are not handled.
 %
 % Returns struct cu:
 %   .available     - currents found for at least one workflow frequency

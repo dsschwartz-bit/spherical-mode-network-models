@@ -87,8 +87,9 @@ use_Q_method = true;
 % (compute_mode_coeffs_currents_FEKO). The currents are integrated as the
 % continuous RWG current with currents_quadrature points per triangle
 % (7, 3, or 1 = centroid value x area). Treated like the field methods:
-% averaged with the vector/FF psi. Not for infinite ground planes or
-% wire-segment currents. The near field is still read for the field plots.
+% averaged with the vector/FF psi. Not for wire-segment currents. Over an infinite ground plane the image currents are
+% included: psi is the expansion of the antenna and its image (field physical
+% above the ground). The near field is still read for the field plots.
 use_currents_method = false;
 currents_quadrature = 7;
 
@@ -103,9 +104,12 @@ snp_order_method = 'mode_index';
 % exclude it and the coupling formula applies jl1 = (1j)^(l+1).
 use_jl1_convention = true;
 
-% true: apply exp(-j*k*a) to move the S-parameter reference plane from the
-% feed to r = a (antenna apothem). false: reference stays at the feed.
-apply_ka_deembedding = false;
+% true (default): multiply the port-to-mode coupling by exp(-j*k*a), so the mode
+% ports' phase reference is the sphere r = a enclosing the antenna (a = antenna apothem):
+% the S-parameters are then causal (needed by the rational fit and the
+% time-domain models). false: reference at the origin (the near side of the
+% antenna then radiates before t = 0).
+apply_ka_deembedding = true;
 
 % DC (0 Hz) point of the SnP export:
 %   'auto' - internal-load DC-conduction model if the .out file has an
@@ -197,10 +201,6 @@ end
 ff = compute_mode_coeffs_farfield(fileprefix, far_field_request, Freq, Zindx, lval, mval, L, M, use_FF_method);
 qd = compute_mode_coeffs_Q(fileprefix, far_field_request, Freq, Zindx, lmax, lval, mval, L, M, ...
     symmetry_planes, j_l_1, CSphase, use_Q_method);
-if use_currents_method && isfield(symmetry_planes, 'physical_gnd') && symmetry_planes.physical_gnd
-    fprintf('general_vector_spherical_modes: infinite ground plane -- the currents method does not include image currents and is skipped.\n');
-    use_currents_method = false;
-end
 cu = compute_mode_coeffs_currents_FEKO(fileprefix+".out", "", Freq, lval, mval, L, M, ...
     use_currents_method, currents_quadrature);
 
