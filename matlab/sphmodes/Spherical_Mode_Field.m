@@ -1,45 +1,34 @@
-function [jrFlm_phi,jrFlm_theta,jrFlm_r] = Spherical_Mode_Field(l,m,prop_dir,THETA,PHI,kr)
-%SPHERICAL_MODE_FIELD  Vector spherical wave function of mode (l,m).
-%   [jrFlm_phi,jrFlm_theta,jrFlm_r] = Spherical_Mode_Field(l,m,prop_dir,THETA,PHI,kr)
-%   returns the phi, theta and r components of the mode function
-%   (the field derived from Spherical_Mode_Potential, used as the
-%   projection basis for near-field data):
-%       r     : sqrt(l(l+1)) * R_l(kr)/kr * Y_lm
-%       theta : R_l'(kr) * (grad Y_lm)_theta
-%       phi   : R_l'(kr) * (grad Y_lm)_phi
-%   where grad Y_lm comes from gradYlm (includes the 1/sqrt(l(l+1))
-%   normalisation) and R_l' is the derivative of R_l with respect to kr.
-%   prop_dir selects the radial function R_l(kr), a Riccati-Bessel
-%   function scaled by j^(l+1):
-%       0 : j^(l+1) * kr j_l(kr)        (standing wave, regular at origin)
-%       1 : j^(l+1) * kr h_l^(1)(kr)    (incoming, exp(+jwt) convention)
-%       2 : kr h_l^(2)(kr) / j^(l+1)    (outgoing)
-%       3 : j^(l+1) * kr y_l(kr)
-%   THETA, PHI in radians (same-size arrays); kr = k*r (scalar).
+function [jrFlm_phi,jrFlm_theta,jrFlm_r] = Spherical_Mode_Field(l,m,prop_dir,THETA,PHI,kr,method)
+%SPHERICAL_MODE_FIELD  Legacy "jrF" vector spherical wave function, kept for
+%   older scripts. New code should call Spherical_Mode_Field_Longitudinal (r*Lambda_lm)
+%   and Spherical_Mode_Field_Transverse(r*Gamma_lm), which follow the conventions of
+%   "Spherical-Waveguide Modes" (modal_expansion_in_terms_of_currents).
 %
-%   See also Spherical_Mode_Potential, gradYlm, TesseralHarmonic.
+%   jrF is r*Lambda without the 1/(+-j) factor:
+%     prop_dir 2 (outgoing, +):  jrF = +j * r*Lambda^(+)
+%     prop_dir 1 (incoming, -):  jrF = -j * r*Lambda^(-)
+%     prop_dir 0 (standing)   :  jrF = +j * r*Lambda^(0)
+%     prop_dir 3 (y-type)     :  jrF = -r*Lambda^(-1)   (radial function
+%                                 j*yhat_l/j^(l+1) = j*hbar^(-1))
+%   i.e. components [phi, theta, r] = [R' dY_phi, R' dY_theta, sqrt(l(l+1)) R/kr Y]
+%   with Y the tesseral harmonic, dY = gradYlm and R the radial function
+%   (j^(l+1) kr h^(1), kr h^(2)/j^(l+1), kr j/j^(l+1), j kr y/j^(l+1) for 1, 2, 0, 3).
+%   Outputs for prop_dir 1 and 2 (the ones the workflows use) are unchanged.
+%   Before Dec 2026, prop_dir 0 used j^(l+1) kr j_l (a factor (-1)^(l+1)
+%   from now) and 3 used j^(l+1) kr y_l.
+%
+% method (optional): 'numeric' (default) or 'symbolic'; see NormalizedLegendre.
+if nargin < 7, method = 'numeric'; end
 
-j_l_1=1j.^(l+1);
-switch prop_dir
-    case 0 
-        Rl_kr = sphericalRicatti_j(l,kr).*(j_l_1) ;
-        dRl_kr = sphericalRicatti_j_prime(l,kr).*(j_l_1) ;
-    case 1
-        Rl_kr = sphericalRicatti_h(l,1,kr).*(j_l_1) ;
-        dRl_kr = sphericalRicatti_h_prime(l,1,kr).*(j_l_1) ;
-    case 2
-        Rl_kr = sphericalRicatti_h(l,2,kr)./(j_l_1) ;
-        dRl_kr = sphericalRicatti_h_prime(l,2,kr)./(j_l_1) ;
-    case 3
-        Rl_kr = sphericalRicatti_y(l,kr).*(j_l_1) ;
-        dRl_kr = sphericalRicatti_y_prime(l,kr).*(j_l_1) ;
-    otherwise
-        error("propagation direction should be 0 for standing (at origin), 1 for incoming, or 2 for outgoing")
+if (isnumeric(prop_dir) && prop_dir == 1) || (~isnumeric(prop_dir) && strcmp(char(prop_dir),'-'))
+    jpm = -1j;
+elseif isnumeric(prop_dir) && prop_dir == 3
+    jpm = -1;                 % old y-type: j*hbar^(-1) with no 1/j factor = -r*Lambda^(-1)
+else
+    jpm = 1j;
 end
-
-jrFlm_r = sqrt(l*(l+1)).*(Rl_kr/kr).*TesseralHarmonic(l,m,THETA,PHI) ;
-[gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,0);
-jrFlm_theta = dRl_kr.*gradYlm_th ;   
-jrFlm_phi = dRl_kr.*gradYlm_ph ;
-
+[F_phi, F_theta, F_r] = Spherical_Mode_Field_Longitudinal(l,m,prop_dir,THETA,PHI,kr,method);
+jrFlm_r     = jpm*F_r;
+jrFlm_theta = jpm*F_theta;
+jrFlm_phi   = jpm*F_phi;
 end

@@ -21,7 +21,9 @@ Communications* (see [Citing](#citing)).
   coefficients), CST Studio Suite and Ansys HFSS (far fields per port).
 - **Extracts spherical-mode coefficients** by inner-product integration over the sphere. It
   ranks the (l, m, TE/TM) modes by how much power each couples to the feed and keeps the dominant
-  ones.
+  ones. The coefficients can also be computed directly from the antenna's surface currents
+  (FEKO `.out` current tables, treated as continuous RWG currents), via the reciprocity
+  integral with the regular standing waves (`use_currents_method` in the FEKO workflows).
 - **Builds the spherical-mode network** for single-port antennas, or multi-port antennas with
   internal load ports. It also compares the modal wave impedances with their Chu
   equivalent ladder circuits.
@@ -67,7 +69,7 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 | Folder | Contents |
 |---|---|
 | `matlab/workflows/` | Entry-point scripts: mode extraction for FEKO (single port, load ports, Q-only), CST and HFSS; modal impedances; rational fitting; Simulink link, pulse-driven Tx and OOK (`ook/`) simulations |
-| `matlab/sphmodes/` | Spherical harmonics, vector spherical waves, mode-coefficient extraction (`mode_expansion/`) |
+| `matlab/sphmodes/` | Spherical harmonics, vector spherical waves (`Spherical_Mode_Field_Longitudinal` = r·Λ, `Spherical_Mode_Field_Transverse` = r·Γ), mode-coefficient extraction from fields or currents (`mode_expansion/`) |
 | `matlab/bessel_functions/` | Spherical Bessel/Hankel and Riccati–Bessel functions and derivatives |
 | `matlab/simulink/` | Simulink Tx–Rx link builder (RF Blockset or Simscape) and Tx radiated-field simulation |
 | `matlab/rotation/` | Vector-field and coordinate rotations |
@@ -78,15 +80,15 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 | `python/ads/` | Keysight ADS Python-console scripts that build the circuit cells and link schematics |
 | `python/hfss/` | HFSS script (`ExportFarFields.py`) that exports the per-port far fields read by the HFSS workflow |
 | `mathematica/` | Wolfram Language scripts generating the equation tables in `mathematica/tables/` |
-| `validation/` | Comparisons and plots: FEKO vs ADS, CST vs ADS (incl. time domain and OOK), Simulink vs CST/ADS |
+| `validation/` | Comparisons and plots: FEKO vs ADS, CST vs ADS (incl. time domain and OOK), Simulink vs CST/ADS; mode coefficients from FEKO currents (`feko_currents/`) |
 | `docs/` | Workflow block diagrams (`docs/workflows`) and an interactive repository map (`docs/repo_tree.html`) |
-| `tests/` | Verification scripts for the Bessel functions, harmonics, rotations and mode extraction |
+| `tests/` | Verification scripts for the Bessel functions, harmonics, rotations, vector spherical waves (`test_Lambda_Gamma`, `test_recon_maxwell`) and mode extraction (`test_mode_coeffs_currents`) |
 | `third_party/` | Code by other authors, with original attribution — see `third_party/README.md` |
 
 ## Requirements
 
 - MATLAB (developed on R2025a) with RF Toolbox. Symbolic Math Toolbox for the analytic
-  biconical scripts; Simulink and RF Blockset for `matlab/simulink` and `validation/simulink` (Simscape Electrical only for
+  biconical scripts and the optional `'symbolic'` Legendre evaluation; Simulink and RF Blockset for `matlab/simulink` and `validation/simulink` (Simscape Electrical only for
   the optional Simscape variant).
 - Keysight ADS with its Python design-environment API, for `python/ads`.
 - Ansys HFSS (Electronics Desktop) to export far fields with `python/hfss/ExportFarFields.py`, for the HFSS workflow.
@@ -106,6 +108,21 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 
 All paths other than those in the USER SETTINGS blocks are relative to the repository, and all
 generated files go to `output/`, which is not tracked by git.
+
+## Conventions
+
+Time dependence e^{+jωt}. The radiated field is expanded as
+
+- TM: **E** = √η₀ b Λ⁺, **H** = −b Γ⁺/√η₀
+- TE: **E** = √η₀ b Γ⁺, **H** = b Λ⁺/√η₀
+
+with power-normalised real (tesseral) harmonics without the Condon–Shortley phase and
+phase-normalised Riccati–Hankel functions ĥ⁺ = ĥ⁽²⁾/j^{ℓ+1}, ĥ⁻ = ĥ⁽¹⁾/(−j)^{ℓ+1}, so the radiated
+power is ½ Σ|b|². Λ (`Spherical_Mode_Field_Longitudinal`) carries the radial component and also
+has transverse components; Γ (`Spherical_Mode_Field_Transverse`) is purely transverse. The
+`prop_dir` argument selects `"+"` (outgoing), `"-"` (incoming), `"0"` (standing, regular at the
+origin) or `"-1"` (standing, singular at the origin). `Spherical_Mode_Field` is kept for older
+scripts and returns the earlier "jrF" normalisation.
 
 ## Citing
 

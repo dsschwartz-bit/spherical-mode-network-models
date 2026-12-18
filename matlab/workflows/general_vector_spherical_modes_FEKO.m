@@ -12,6 +12,10 @@
 %   _<far_field_request>.ffe          far field (optional, use_FF_method)
 %   _<far_field_request>.sph          spherical-mode Q coefficients
 %                                     (optional, use_Q_method)
+%   .out current tables               surface currents on the metallic
+%                                     triangles (optional, use_currents_method;
+%                                     a FEKO currents request printed to the
+%                                     .out file, with the surface charges)
 %
 % Outputs:
 %   <snp_dir>/S_dom_<psi|Q>_<antenna_name>.s<n_dom+1>p with ADS-compatible
@@ -74,9 +78,19 @@ use_FF_method = true;
 % psi convention as QTMconv/QTEconv. Q enters the psi average only when no
 % field data (vector or FF) is available; otherwise it is used only for
 % comparison plots. false skips the .sph file and everything that depends
-% on it. At least one of use_vector_method, use_FF_method, use_Q_method
-% must be true.
+% on it. At least one of use_vector_method, use_FF_method, use_Q_method,
+% use_currents_method must be true.
 use_Q_method = true;
+
+% Currents method: psi from the surface currents printed in the .out file,
+% by the reciprocity integral with the regular standing waves
+% (compute_mode_coeffs_currents_FEKO). The currents are integrated as the
+% continuous RWG current with currents_quadrature points per triangle
+% (7, 3, or 1 = centroid value x area). Treated like the field methods:
+% averaged with the vector/FF psi. Not for infinite ground planes or
+% wire-segment currents. The near field is still read for the field plots.
+use_currents_method = false;
+currents_quadrature = 7;
 
 % SnP port ordering (ports 2..n_dom+1):
 %   'peak_freq'  - by frequency of peak |T_lm|, ascending
@@ -183,11 +197,18 @@ end
 ff = compute_mode_coeffs_farfield(fileprefix, far_field_request, Freq, Zindx, lval, mval, L, M, use_FF_method);
 qd = compute_mode_coeffs_Q(fileprefix, far_field_request, Freq, Zindx, lmax, lval, mval, L, M, ...
     symmetry_planes, j_l_1, CSphase, use_Q_method);
+if use_currents_method && isfield(symmetry_planes, 'physical_gnd') && symmetry_planes.physical_gnd
+    fprintf('general_vector_spherical_modes: infinite ground plane -- the currents method does not include image currents and is skipped.\n');
+    use_currents_method = false;
+end
+cu = compute_mode_coeffs_currents_FEKO(fileprefix+".out", "", Freq, lval, mval, L, M, ...
+    use_currents_method, currents_quadrature);
 
 use_vector_method = nf.used_vector;
 use_FF_method     = ff.available;
 use_Q_method      = qd.available;
-has_field_data    = use_vector_method || use_FF_method;
+use_currents_method = cu.available;
+has_field_data    = use_vector_method || use_FF_method || use_currents_method;
 
 % Use Q for S-parameters/ranking/SnP export only when it is the sole source.
 snp_use_Q = use_Q_method && ~has_field_data;
@@ -203,12 +224,16 @@ if use_FF_method
     psi_stack_TM = cat(4, psi_stack_TM, ff.psiTM);
     psi_stack_TE = cat(4, psi_stack_TE, ff.psiTE);
 end
+if use_currents_method
+    psi_stack_TM = cat(4, psi_stack_TM, cu.psiTM);
+    psi_stack_TE = cat(4, psi_stack_TE, cu.psiTE);
+end
 if use_Q_method && ~has_field_data
     psi_stack_TM = cat(4, psi_stack_TM, qd.QTMconv);
     psi_stack_TE = cat(4, psi_stack_TE, qd.QTEconv);
 end
 if isempty(psi_stack_TM)
-    error('general_vector_spherical_modes: no spherical-mode data could be extracted. At least one of use_vector_method, use_FF_method, use_Q_method must be true and produce usable data (see the messages above).')
+    error('general_vector_spherical_modes: no spherical-mode data could be extracted. At least one of use_vector_method, use_FF_method, use_Q_method, use_currents_method must be true and produce usable data (see the messages above).')
 end
 psiTM = mean(psi_stack_TM, 4, 'omitnan');
 psiTE = mean(psi_stack_TE, 4, 'omitnan');
@@ -226,9 +251,8 @@ index_r = nf.index_r;
 k = nf.k; kr = nf.kr;
 numth = length(theta); numph = length(phi);
 Pr_NF = nf.Pr_NF;
-jrFlm_r = nf.jrFlm_r;
 Eptr = nf.Eptr; Hptr = nf.Hptr;
-clearvars nf ff qd
+clearvars nf ff qd cu
 
 if snp_use_Q
     fprintf('general_vector_spherical_modes: only Q data is available — using Q-derived coefficients for S-parameters/ranking/SnP export.\n');
@@ -610,33 +634,60 @@ field_title_base = "@r="+num2str(Rs(index_r)*1000,2)+"mm, "+ ...
 phi_label   = "$\phi="+num2str(phi(index_phi)*180/pi,3)+"^\circ$";
 theta_label = "$\theta="+num2str(theta(index_th)*180/pi,3)+"^\circ$";
 
-%% --- Er, Hr (plus the Q-based FEKO reconstruction used as their comparison trace) ---
-Er_modes = zeros(numth,numph,n_dom,numf); Hr_modes = Er_modes;
-for f = 1:numf
-    for kk = 1:n_dom
-        li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 0   % TM -- contributes to Er only
-            if isnan(psiTM(li,mi,1)), continue; end
-            Er_modes(:,:,kk,f) = sqrt(eta0)*psiTM(li,mi,f)*conj(jrFlm_r(:,:,li,mi,f))/(1j*Rs(index_r));
-        else                    % TE -- contributes to Hr only
-            if isnan(psiTE(li,mi,1)), continue; end
-            Hr_modes(:,:,kk,f) = (1/sqrt(eta0))*psiTE(li,mi,f)*conj(jrFlm_r(:,:,li,mi,f))/(1j*Rs(index_r));
-        end
+%% --- Dominant-mode field reconstruction with r*Lambda and r*Gamma ---
+% Outgoing-wave expansion in the conventions of "Spherical-Waveguide Modes":
+%   TM:  E = sqrt(eta0)*b*Lambda^(+),   H = -(1/sqrt(eta0))*b*Gamma^(+)
+%   TE:  E = sqrt(eta0)*b*Gamma^(+),    H =  (1/sqrt(eta0))*b*Lambda^(+)
+% Spherical_Mode_Field_Longitudinal / Spherical_Mode_Field_Transverse return r*Lambda and r*Gamma,
+% hence the division by the reconstruction radius. jl1_fix = j^(l+1)/j_l_1 is
+% 1 with use_jl1_convention = true; otherwise it restores the j^(l+1) phase
+% that the coefficients then do not carry.
+% kr is passed as a 1 x 1 x numf array, so each call returns all frequencies.
+% The radial components at index_f are kept for the Q-based comparison trace.
+r_rec = Rs(index_r);
+kr3   = reshape(kr, 1, 1, numf);
+Er_total  = zeros(numth,numph,numf); Hr_total  = Er_total;
+Eth_total = Er_total; Eph_total = Er_total; Hth_total = Er_total; Hph_total = Er_total;
+F_r_dom_f = zeros(numth,numph,n_dom);
+for kk = 1:n_dom
+    li = dom_lidx(kk); mi = dom_midx(kk);
+    [F_phi, F_theta, F_r] = Spherical_Mode_Field_Longitudinal(lval(li), mval(mi), "+", THETA, PHI, kr3);
+    [G_phi, G_theta]      = Spherical_Mode_Field_Transverse(lval(li), mval(mi), "+", THETA, PHI, kr3);
+    F_r_dom_f(:,:,kk) = F_r(:,:,index_f);
+    if dom_type(kk) == 0, b = psiTM(li,mi,:); else, b = psiTE(li,mi,:); end
+    if isnan(b(1)), continue; end
+    b(isnan(b)) = 0;                                   % (old per-mode sums used 'omitnan')
+    jl1_fix = (1j)^(lval(li)+1) / j_l_1(li);
+    cE = sqrt(eta0) * jl1_fix * b / r_rec;              % 1 x 1 x numf
+    cH = jl1_fix * b / (sqrt(eta0) * r_rec);
+    if dom_type(kk) == 0   % TM:  E = sqrt(eta0) b Lambda,  H = -b Gamma / sqrt(eta0)
+        Er_total  = Er_total  + cE.*F_r;
+        Eth_total = Eth_total + cE.*F_theta;
+        Eph_total = Eph_total + cE.*F_phi;
+        Hth_total = Hth_total - cH.*G_theta;
+        Hph_total = Hph_total - cH.*G_phi;
+    else                   % TE:  E = sqrt(eta0) b Gamma,   H =  b Lambda / sqrt(eta0)
+        Eth_total = Eth_total + cE.*G_theta;
+        Eph_total = Eph_total + cE.*G_phi;
+        Hr_total  = Hr_total  + cH.*F_r;
+        Hth_total = Hth_total + cH.*F_theta;
+        Hph_total = Hph_total + cH.*F_phi;
     end
 end
+clearvars F_phi F_theta F_r G_phi G_theta cE cH
 
-% Q-based comparison trace (only when Q was read): same formula and basis
-% with QTMconv/QTEconv in place of psi, at the plotted frequency index_f
-% only. QTMconv/QTEconv are zero (not NaN) for invalid (l,m). Empty traces
-% are omitted by plot_field_comparison_polar.
+% Q-based comparison trace for Er/Hr (only when Q was read): the same
+% r*Lambda^(+)_r basis at index_f, with QTMconv/QTEconv in place of psi
+% (exactly zero, not NaN, for invalid (l,m)).
 if use_Q_method
     Er_Q = zeros(numth,numph); Hr_Q = zeros(numth,numph);
     for kk = 1:n_dom
         li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 0   % TM -- contributes to Er only
-            Er_Q = Er_Q + sqrt(eta0)*QTMconv(li,mi,index_f)*conj(jrFlm_r(:,:,li,mi,index_f))/(1j*Rs(index_r));
-        else                    % TE -- contributes to Hr only
-            Hr_Q = Hr_Q + (1/sqrt(eta0))*QTEconv(li,mi,index_f)*conj(jrFlm_r(:,:,li,mi,index_f))/(1j*Rs(index_r));
+        jl1_fix = (1j)^(lval(li)+1) / j_l_1(li);
+        if dom_type(kk) == 0   % TM -- Er only
+            Er_Q = Er_Q + sqrt(eta0)*jl1_fix*QTMconv(li,mi,index_f)*F_r_dom_f(:,:,kk)/r_rec;
+        else                    % TE -- Hr only
+            Hr_Q = Hr_Q + jl1_fix*QTEconv(li,mi,index_f)*F_r_dom_f(:,:,kk)/(sqrt(eta0)*r_rec);
         end
     end
     Hr_FEKO_th = Hr_Q(:,index_phi); Hr_FEKO_ph = Hr_Q(index_th,:);
@@ -646,12 +697,7 @@ else
     Hr_FEKO_th = []; Hr_FEKO_ph = [];
     Er_FEKO_th = []; Er_FEKO_ph = [];
 end
-
-clearvars jrFlm_r   % only needed for Er_modes/Hr_modes above
-
-Hr_total = sum(Hr_modes, 3, 'omitnan');
-Er_total = sum(Er_modes, 3, 'omitnan');
-clearvars Er_modes Hr_modes
+clearvars F_r_dom_f
 
 fignum = plot_field_comparison_polar(fignum, ...
     theta/pi, Hr_total(:,index_phi,index_f), Hr_FEKO_th, Hptr(:,index_phi,index_r,3,index_f), ...
@@ -665,58 +711,11 @@ fignum = plot_field_comparison_polar(fignum, ...
     1, '$|E_r|$ (V/m)', {"(dominant-modes) $E_r$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Er_total Er_FEKO_th Er_FEKO_ph
 
-%% --- Gradient basis for the dominant modes (transverse-field plots) ---
-% Angular gradient of Ylm on the near-field grid, for the n_dom dominant
-% modes only.
-gradYlm_th_dom = zeros(numth,numph,n_dom); gradYlm_ph_dom = gradYlm_th_dom;
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    [gradYlm_th_dom(:,:,kk), gradYlm_ph_dom(:,:,kk)] = gradYlm(lval(li), mval(mi), THETA, PHI, have_CSphase);
-end
-
-%% --- H_phi ---
-Hph_TM = zeros(numth,numph,n_dom,numf); Hph_TE = Hph_TM;
-for f = 1:numf
-    for kk = 1:n_dom
-        li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 0   % TM
-            if isnan(psiTM(li,mi,1)), continue; end
-            Hph_TM(:,:,kk,f) = (1/sqrt(eta0))*psiTM(li,mi,f)*sphericalRicatti_h(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_th_dom(:,:,kk)/Rs(index_r))  ;
-        else                    % TE
-            if isnan(psiTE(li,mi,1)), continue; end
-            Hph_TE(:,:,kk,f) = (1j/sqrt(eta0))*psiTE(li,mi,f)*sphericalRicatti_h_prime(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_ph_dom(:,:,kk)/Rs(index_r))  ;
-        end
-    end
-end
-Hph_total = sum(Hph_TM + Hph_TE, 3, 'omitnan');
-clearvars Hph_TM Hph_TE
-
 fignum = plot_field_comparison_polar(fignum, ...
     theta/pi, Hph_total(:,index_phi,index_f), [], Hptr(:,index_phi,index_r,1,index_f), ...
     phi/pi,   Hph_total(index_th,:,index_f),  [], Hptr(index_th,:,index_r,1,index_f), ...
     eta0, '$\eta_0|H_\phi|$ (V/m)', {"(dominant-modes) $H_\phi$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Hph_total
-
-%% --- H_theta ---
-Hth_TM = zeros(numth,numph,n_dom,numf); Hth_TE = Hth_TM;
-for f = 1:numf
-    for kk = 1:n_dom
-        li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 0   % TM
-            if isnan(psiTM(li,mi,1)), continue; end
-            Hth_TM(:,:,kk,f) = (1/sqrt(eta0))*psiTM(li,mi,f)*sphericalRicatti_h(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(+gradYlm_ph_dom(:,:,kk)/Rs(index_r))  ;
-        else                    % TE
-            if isnan(psiTE(li,mi,1)), continue; end
-            Hth_TE(:,:,kk,f) = (1j/sqrt(eta0))*psiTE(li,mi,f)*sphericalRicatti_h_prime(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_th_dom(:,:,kk)/Rs(index_r))  ;
-        end
-    end
-end
-Hth_total = sum(Hth_TM + Hth_TE, 3, 'omitnan');
-clearvars Hth_TM Hth_TE
 
 fignum = plot_field_comparison_polar(fignum, ...
     theta/pi, Hth_total(:,index_phi,index_f), [], Hptr(:,index_phi,index_r,2,index_f), ...
@@ -724,49 +723,11 @@ fignum = plot_field_comparison_polar(fignum, ...
     eta0, '$\eta_0|H_\theta|$ (V/m)', {"(dominant-modes) $H_\theta$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Hth_total
 
-%% --- E_phi ---
-Eph_TM = zeros(numth,numph,n_dom,numf); Eph_TE = Eph_TM;
-for f = 1:numf
-    for kk = 1:n_dom
-        li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 1   % TE
-            if isnan(psiTE(li,mi,1)), continue; end
-            Eph_TE(:,:,kk,f) = sqrt(eta0)*psiTE(li,mi,f)*sphericalRicatti_h(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(+gradYlm_th_dom(:,:,kk)/Rs(index_r))  ;
-        else                    % TM
-            if isnan(psiTM(li,mi,1)), continue; end
-            Eph_TM(:,:,kk,f) = 1j*sqrt(eta0)*psiTM(li,mi,f)*sphericalRicatti_h_prime(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_ph_dom(:,:,kk)/Rs(index_r))  ;
-        end
-    end
-end
-Eph_total = sum(Eph_TM + Eph_TE, 3, 'omitnan');
-clearvars Eph_TM Eph_TE
-
 fignum = plot_field_comparison_polar(fignum, ...
     theta/pi, Eph_total(:,index_phi,index_f), [], Eptr(:,index_phi,index_r,1,index_f), ...
     phi/pi,   Eph_total(index_th,:,index_f),  [], Eptr(index_th,:,index_r,1,index_f), ...
     1, '$|E_\phi|$ (V/m)', {"(dominant-modes) $E_\phi$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Eph_total
-
-%% --- E_theta ---
-Eth_TM = zeros(numth,numph,n_dom,numf); Eth_TE = Eth_TM;
-for f = 1:numf
-    for kk = 1:n_dom
-        li = dom_lidx(kk); mi = dom_midx(kk);
-        if dom_type(kk) == 1   % TE
-            if isnan(psiTE(li,mi,1)), continue; end
-            Eth_TE(:,:,kk,f) = sqrt(eta0)*psiTE(li,mi,f)*sphericalRicatti_h(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_ph_dom(:,:,kk)/Rs(index_r))  ;
-        else                    % TM
-            if isnan(psiTM(li,mi,1)), continue; end
-            Eth_TM(:,:,kk,f) = 1j*sqrt(eta0)*psiTM(li,mi,f)*sphericalRicatti_h_prime(lval(li),2,kr(f))/j_l_1(li) ...
-                                *(-gradYlm_th_dom(:,:,kk)/Rs(index_r))  ;
-        end
-    end
-end
-Eth_total = sum(Eth_TM + Eth_TE, 3, 'omitnan');
-clearvars Eth_TM Eth_TE
 
 fignum = plot_field_comparison_polar(fignum, ...
     theta/pi, Eth_total(:,index_phi,index_f), [], Eptr(:,index_phi,index_r,2,index_f), ...
@@ -774,9 +735,9 @@ fignum = plot_field_comparison_polar(fignum, ...
     1, '$|E_\theta|$ (V/m)', {"(dominant-modes) $E_\theta$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Eth_total
 
-clearvars Hptr Eptr gradYlm_th_dom gradYlm_ph_dom
-
-%% --- Accepted Power Coupling T_lm ---
+% Only cleared now, since Hptr/Eptr were still needed (as the "Computed"
+% reference trace) in every one of the six plots above.
+clearvars Hptr Eptr
 fignum = fignum+1; figure(fignum);
 ax_S = gca;
 set(ax_S, 'LineStyleOrder', {'-','--',':','-.'}')

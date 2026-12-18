@@ -347,32 +347,46 @@ fprintf('\n')
 [PHI, THETA] = meshgrid(recon_phi, recon_theta);
 kr_f = k(index_f) * recon_r;
 
-gradYlm_th_dom = zeros(numth,numph,n_dom); gradYlm_ph_dom = gradYlm_th_dom;
-jrFlm_r_dom = zeros(numth,numph,n_dom);
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    [gradYlm_th_dom(:,:,kk), gradYlm_ph_dom(:,:,kk)] = gradYlm(lval(li), mval(mi), THETA, PHI, have_CSphase);
-    [~, ~, jrFlm_r_dom(:,:,kk)] = Spherical_Mode_Field(lval(li), mval(mi), 1, THETA, PHI, kr_f);
-end
-
 field_title_base = "@r="+num2str(recon_r*1000,2)+"mm, "+ ...
                    num2str(Freq(index_f)/1e9,2)+"GHz, \#dom="+num2str(n_dom)+", $Q$-derived";
 phi_label   = "$\phi="+num2str(recon_phi(index_phi)*180/pi,3)+"^\circ$";
 theta_label = "$\theta="+num2str(recon_theta(index_th)*180/pi,3)+"^\circ$";
 
-%% --- Er, Hr ---
-Er_modes = zeros(numth,numph,n_dom); Hr_modes = Er_modes;
+%% --- Dominant-mode field reconstruction with r*Lambda and r*Gamma ---
+% Outgoing-wave expansion in the conventions of "Spherical-Waveguide Modes":
+%   TM:  E = sqrt(eta0)*b*Lambda^(+),   H = -(1/sqrt(eta0))*b*Gamma^(+)
+%   TE:  E = sqrt(eta0)*b*Gamma^(+),    H =  (1/sqrt(eta0))*b*Lambda^(+)
+% Spherical_Mode_Field_Longitudinal / Spherical_Mode_Field_Transverse return r*Lambda and r*Gamma,
+% hence the division by the reconstruction radius. jl1_fix = j^(l+1)/j_l_1 is
+% 1 with use_jl1_convention = true; otherwise it restores the j^(l+1) phase
+% that the coefficients then do not carry.
+% Here b = QTMconv/QTEconv at the single frequency index_f.
+Er_total  = zeros(numth,numph); Hr_total  = Er_total;
+Eth_total = Er_total; Eph_total = Er_total; Hth_total = Er_total; Hph_total = Er_total;
 for kk = 1:n_dom
     li = dom_lidx(kk); mi = dom_midx(kk);
-    if dom_type(kk) == 0   % TM -- contributes to Er only
-        Er_modes(:,:,kk) = sqrt(eta0)*QTMconv(li,mi,index_f)*conj(jrFlm_r_dom(:,:,kk))/(1j*recon_r);
-    else                    % TE -- contributes to Hr only
-        Hr_modes(:,:,kk) = (1/sqrt(eta0))*QTEconv(li,mi,index_f)*conj(jrFlm_r_dom(:,:,kk))/(1j*recon_r);
+    [F_phi, F_theta, F_r] = Spherical_Mode_Field_Longitudinal(lval(li), mval(mi), "+", THETA, PHI, kr_f);
+    [G_phi, G_theta]      = Spherical_Mode_Field_Transverse(lval(li), mval(mi), "+", THETA, PHI, kr_f);
+    jl1_fix = (1j)^(lval(li)+1) / j_l_1(li);
+    if dom_type(kk) == 0   % TM:  E = sqrt(eta0) b Lambda,  H = -b Gamma / sqrt(eta0)
+        b  = QTMconv(li,mi,index_f);
+        cE = sqrt(eta0)*jl1_fix*b/recon_r;  cH = jl1_fix*b/(sqrt(eta0)*recon_r);
+        Er_total  = Er_total  + cE*F_r;
+        Eth_total = Eth_total + cE*F_theta;
+        Eph_total = Eph_total + cE*F_phi;
+        Hth_total = Hth_total - cH*G_theta;
+        Hph_total = Hph_total - cH*G_phi;
+    else                   % TE:  E = sqrt(eta0) b Gamma,   H =  b Lambda / sqrt(eta0)
+        b  = QTEconv(li,mi,index_f);
+        cE = sqrt(eta0)*jl1_fix*b/recon_r;  cH = jl1_fix*b/(sqrt(eta0)*recon_r);
+        Eth_total = Eth_total + cE*G_theta;
+        Eph_total = Eph_total + cE*G_phi;
+        Hr_total  = Hr_total  + cH*F_r;
+        Hth_total = Hth_total + cH*F_theta;
+        Hph_total = Hph_total + cH*F_phi;
     end
 end
-Hr_total = sum(Hr_modes, 3);
-Er_total = sum(Er_modes, 3);
-clearvars Er_modes Hr_modes
+clearvars F_phi F_theta F_r G_phi G_theta cE cH b
 
 fignum = plot_field_comparison_polar(fignum, ...
     recon_theta/pi, Hr_total(:,index_phi), [], [], ...
@@ -386,41 +400,11 @@ fignum = plot_field_comparison_polar(fignum, ...
     1, '$|E_r|$ (V/m)', {"(dominant-modes) $E_r$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Er_total
 
-%% --- H_phi ---
-Hph_TM = zeros(numth,numph,n_dom); Hph_TE = Hph_TM;
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    if dom_type(kk) == 0
-        Hph_TM(:,:,kk) = (1/sqrt(eta0))*QTMconv(li,mi,index_f)*sphericalRicatti_h(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_th_dom(:,:,kk)/recon_r);
-    else
-        Hph_TE(:,:,kk) = (1j/sqrt(eta0))*QTEconv(li,mi,index_f)*sphericalRicatti_h_prime(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_ph_dom(:,:,kk)/recon_r);
-    end
-end
-Hph_total = sum(Hph_TM + Hph_TE, 3);
-clearvars Hph_TM Hph_TE
-
 fignum = plot_field_comparison_polar(fignum, ...
     recon_theta/pi, Hph_total(:,index_phi), [], [], ...
     recon_phi/pi,   Hph_total(index_th,:),  [], [], ...
     eta0, '$\eta_0|H_\phi|$ (V/m)', {"(dominant-modes) $H_\phi$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Hph_total
-
-%% --- H_theta ---
-Hth_TM = zeros(numth,numph,n_dom); Hth_TE = Hth_TM;
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    if dom_type(kk) == 0
-        Hth_TM(:,:,kk) = (1/sqrt(eta0))*QTMconv(li,mi,index_f)*sphericalRicatti_h(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(+gradYlm_ph_dom(:,:,kk)/recon_r);
-    else
-        Hth_TE(:,:,kk) = (1j/sqrt(eta0))*QTEconv(li,mi,index_f)*sphericalRicatti_h_prime(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_th_dom(:,:,kk)/recon_r);
-    end
-end
-Hth_total = sum(Hth_TM + Hth_TE, 3);
-clearvars Hth_TM Hth_TE
 
 fignum = plot_field_comparison_polar(fignum, ...
     recon_theta/pi, Hth_total(:,index_phi), [], [], ...
@@ -428,41 +412,11 @@ fignum = plot_field_comparison_polar(fignum, ...
     eta0, '$\eta_0|H_\theta|$ (V/m)', {"(dominant-modes) $H_\theta$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Hth_total
 
-%% --- E_phi ---
-Eph_TM = zeros(numth,numph,n_dom); Eph_TE = Eph_TM;
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    if dom_type(kk) == 1   % TE
-        Eph_TE(:,:,kk) = sqrt(eta0)*QTEconv(li,mi,index_f)*sphericalRicatti_h(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(+gradYlm_th_dom(:,:,kk)/recon_r);
-    else                    % TM
-        Eph_TM(:,:,kk) = 1j*sqrt(eta0)*QTMconv(li,mi,index_f)*sphericalRicatti_h_prime(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_ph_dom(:,:,kk)/recon_r);
-    end
-end
-Eph_total = sum(Eph_TM + Eph_TE, 3);
-clearvars Eph_TM Eph_TE
-
 fignum = plot_field_comparison_polar(fignum, ...
     recon_theta/pi, Eph_total(:,index_phi), [], [], ...
     recon_phi/pi,   Eph_total(index_th,:),  [], [], ...
     1, '$|E_\phi|$ (V/m)', {"(dominant-modes) $E_\phi$ reconstructed", field_title_base}, FS, LW, phi_label, theta_label);
 clearvars Eph_total
-
-%% --- E_theta ---
-Eth_TM = zeros(numth,numph,n_dom); Eth_TE = Eth_TM;
-for kk = 1:n_dom
-    li = dom_lidx(kk); mi = dom_midx(kk);
-    if dom_type(kk) == 1   % TE
-        Eth_TE(:,:,kk) = sqrt(eta0)*QTEconv(li,mi,index_f)*sphericalRicatti_h(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_ph_dom(:,:,kk)/recon_r);
-    else                    % TM
-        Eth_TM(:,:,kk) = 1j*sqrt(eta0)*QTMconv(li,mi,index_f)*sphericalRicatti_h_prime(lval(li),2,kr_f)/j_l_1(li) ...
-                          *(-gradYlm_th_dom(:,:,kk)/recon_r);
-    end
-end
-Eth_total = sum(Eth_TM + Eth_TE, 3);
-clearvars Eth_TM Eth_TE gradYlm_th_dom gradYlm_ph_dom jrFlm_r_dom
 
 fignum = plot_field_comparison_polar(fignum, ...
     recon_theta/pi, Eth_total(:,index_phi), [], [], ...

@@ -76,9 +76,18 @@ snp_use_Q = false;   % placeholder; overwritten below
 %                       average only when no near/far-field data is
 %                       available; otherwise it is used for psi-vs-Q
 %                       comparison plots. false disables all Q outputs.
+%   use_currents_method - psi from the surface currents that each port's
+%                       fields configuration prints to the .out file (a FEKO
+%                       currents request, with surface charges), by the
+%                       reciprocity integral (compute_mode_coeffs_currents_FEKO);
+%                       averaged with the vector/FF psi. currents_quadrature
+%                       points per triangle (7, 3, or 1 = centroid). Not for
+%                       infinite ground planes or wire-segment currents.
 use_vector_method = true;
 use_FF_method = true;
 use_Q_method = true;
+use_currents_method = false;
+currents_quadrature = 7;
 
 % Order of the spherical-mode ports in the SnP file:
 %   'peak_freq'  - ascending frequency of peak |T_lm|
@@ -184,6 +193,7 @@ int_far_occ    = zeros(1, num_internal);
 int_near_type  = strings(1, num_internal);
 int_far_type   = strings(1, num_internal);
 int_sparam_idx = nan(1, num_internal);
+int_cfg_name   = strings(1, num_internal);   % fields configuration (for the currents)
 
 int_name(1)       = "Feed";
 int_near_name(1)  = string(near_field_name);
@@ -193,6 +203,7 @@ int_far_occ(1)    = far_field_occurrence;
 int_near_type(1)  = string(near_field_type);
 int_far_type(1)   = string(far_field_type);
 int_sparam_idx(1) = primary_sparam_index;
+int_cfg_name(1)   = string(fields_config_name);
 
 for k_sec = 1:n_sec
     int_name(k_sec+1)       = "load" + num2str(k_sec);
@@ -203,6 +214,9 @@ for k_sec = 1:n_sec
     int_near_type(k_sec+1)  = string(secondary_ports(k_sec).near_field_type);
     int_far_type(k_sec+1)   = string(secondary_ports(k_sec).far_field_type);
     int_sparam_idx(k_sec+1) = secondary_ports(k_sec).sparam_port_index;
+    if isfield(secondary_ports, 'has_own_field_config') && secondary_ports(k_sec).has_own_field_config
+        int_cfg_name(k_sec+1) = string(secondary_ports(k_sec).field_config_name);
+    end
 end
 
 fprintf('general_vector_spherical_modes_loadports: %d internal port(s): %s (FEKO port: %s)\n', ...
@@ -256,6 +270,19 @@ midx_0 = find(mval == 0);
 % port_data{p}: per-port coefficients and near-field data, used by the
 % S-parameter build and the per-port plots below.
 port_data = cell(1, num_internal);
+% Currents: the .out file is read and integrated once for all ports.
+cu_all = [];
+if use_currents_method && isfield(symmetry_planes, 'physical_gnd') && symmetry_planes.physical_gnd
+    fprintf('general_vector_spherical_modes_loadports: infinite ground plane -- the currents method does not include image currents and is skipped.\n');
+    use_currents_method = false;
+end
+if use_currents_method
+    if contains(fileread(fileprefix+".out"), 'CURRENT DENSITY VECTOR ON TRIANGLES')
+        cu_all = mode_coeffs_from_FEKO_currents(fileprefix+".out", lmax, 'Quadrature', currents_quadrature);
+    else
+        fprintf('general_vector_spherical_modes_loadports: no current tables in the .out file (add a currents request) -- currents method skipped.\n');
+    end
+end
 for p_idx = 1:num_internal
     nf_p = compute_port_mode_coeffs_nearfield(fileprefix, int_near_name(p_idx), int_near_occ(p_idx), int_near_type(p_idx), ...
         Freq, Zindx, a, lval, mval, L, M, use_vector_method, l_factor, int_name(p_idx));
@@ -263,11 +290,17 @@ for p_idx = 1:num_internal
         Freq, Zindx, lval, mval, L, M, use_FF_method, int_name(p_idx));
     qd_p = compute_port_mode_coeffs_Q(fileprefix, int_far_name(p_idx), int_far_occ(p_idx), int_far_type(p_idx), ...
         Freq, Zindx, lmax, lval, mval, L, M, symmetry_planes, j_l_1, CSphase, use_Q_method, int_name(p_idx));
+    if ~isempty(cu_all) && strlength(int_cfg_name(p_idx)) > 0
+        cu_p = compute_mode_coeffs_currents_FEKO(cu_all, int_cfg_name(p_idx), Freq, lval, mval, L, M, true, [], int_name(p_idx));
+    else
+        cu_p = compute_mode_coeffs_currents_FEKO([], "", Freq, lval, mval, L, M, false);
+    end
 
     used_vector_p = nf_p.used_vector;
     used_FF_p     = ff_p.available;
     used_Q_p      = qd_p.available;
-    has_field_data_p = used_vector_p || used_FF_p;
+    used_cur_p    = cu_p.available;
+    has_field_data_p = used_vector_p || used_FF_p || used_cur_p;
 
     psi_stack_TM = []; psi_stack_TE = [];
     if used_vector_p
@@ -277,6 +310,10 @@ for p_idx = 1:num_internal
     if used_FF_p
         psi_stack_TM = cat(4, psi_stack_TM, ff_p.psiTM);
         psi_stack_TE = cat(4, psi_stack_TE, ff_p.psiTE);
+    end
+    if used_cur_p
+        psi_stack_TM = cat(4, psi_stack_TM, cu_p.psiTM);
+        psi_stack_TE = cat(4, psi_stack_TE, cu_p.psiTE);
     end
     if used_Q_p && ~has_field_data_p
         psi_stack_TM = cat(4, psi_stack_TM, qd_p.QTMconv);
@@ -290,17 +327,17 @@ for p_idx = 1:num_internal
         'Pr_NF', nf_p.Pr_NF, ...
         'theta', nf_p.theta, 'phi', nf_p.phi, 'Rs', nf_p.Rs, 'index_r', nf_p.index_r, ...
         'k', nf_p.k, 'kr', nf_p.kr, ...
-        'jrFlm_r', nf_p.jrFlm_r, 'Eptr', nf_p.Eptr, 'Hptr', nf_p.Hptr, ...
-        'used_vector', used_vector_p, 'used_FF', used_FF_p, 'used_Q', used_Q_p);
+        'F_r', nf_p.F_r, 'Eptr', nf_p.Eptr, 'Hptr', nf_p.Hptr, ...
+        'used_vector', used_vector_p, 'used_FF', used_FF_p, 'used_Q', used_Q_p, 'used_currents', used_cur_p);
     if pd.available
         pd.psiTM = mean(psi_stack_TM, 4, 'omitnan');
         pd.psiTE = mean(psi_stack_TE, 4, 'omitnan');
     else
-        fprintf('general_vector_spherical_modes_loadports (%s): no usable method (vector/FF/Q) produced data for this port -- it has no spherical-mode coupling.\n', int_name(p_idx));
+        fprintf('general_vector_spherical_modes_loadports (%s): no usable method (vector/FF/Q/currents) produced data for this port -- it has no spherical-mode coupling.\n', int_name(p_idx));
     end
     port_data{p_idx} = pd;
 end
-clearvars nf_p ff_p qd_p pd psi_stack_TM psi_stack_TE used_vector_p used_FF_p used_Q_p has_field_data_p
+clearvars nf_p ff_p qd_p cu_p cu_all pd psi_stack_TM psi_stack_TE used_vector_p used_FF_p used_Q_p used_cur_p has_field_data_p
 
 % --- Port used for dominant-mode ranking: the primary port if it has
 % field data, otherwise the first port that does (the primary fields
@@ -328,7 +365,8 @@ Q = pd_rank.Q; freqs_Q = pd_rank.freqs_Q; mmax = pd_rank.mmax; num_modes = pd_ra
 use_vector_method = pd_rank.used_vector;
 use_FF_method     = pd_rank.used_FF;
 use_Q_method      = pd_rank.used_Q;
-has_field_data    = use_vector_method || use_FF_method;
+use_currents_method = pd_rank.used_currents;
+has_field_data    = use_vector_method || use_FF_method || use_currents_method;
 
 % Use Q-derived coefficients only when Q is the ranking port's sole source.
 snp_use_Q = use_Q_method && ~has_field_data;
@@ -650,22 +688,26 @@ for p = 1:num_internal
     phi_label   = "$\phi="+num2str(pd.phi(index_phi_p)*180/pi,3)+"^\circ$";
     theta_label = "$\theta="+num2str(pd.theta(index_th_p)*180/pi,3)+"^\circ$";
 
-    Er_modes = zeros(numth_p,numph_p,n_dom,numf); Hr_modes = Er_modes;
-    for f = 1:numf
-        for kk = 1:n_dom
-            li = dom_lidx(kk); mi = dom_midx(kk);
-            if dom_type(kk) == 0   % TM -- contributes to Er only
-                if isnan(pd.psiTM(li,mi,1)), continue; end
-                Er_modes(:,:,kk,f) = sqrt(eta0)*pd.psiTM(li,mi,f)*conj(pd.jrFlm_r(:,:,li,mi,f))/(1j*pd.Rs(pd.index_r));
-            else                    % TE -- contributes to Hr only
-                if isnan(pd.psiTE(li,mi,1)), continue; end
-                Hr_modes(:,:,kk,f) = (1/sqrt(eta0))*pd.psiTE(li,mi,f)*conj(pd.jrFlm_r(:,:,li,mi,f))/(1j*pd.Rs(pd.index_r));
-            end
+    % Er/Hr with r*Lambda^(+)_r (TM: Er = sqrt(eta0) b Lambda_r; TE: Hr = b Lambda_r / sqrt(eta0)).
+    % jl1_fix = j^(l+1)/j_l_1 is 1 with use_jl1_convention = true.
+    [PHI_p, THETA_p] = meshgrid(pd.phi, pd.theta);
+    kr3   = reshape(pd.kr, 1, 1, numf);
+    r_rec = pd.Rs(pd.index_r);
+    Er_total = zeros(numth_p,numph_p,numf); Hr_total = Er_total;
+    for kk = 1:n_dom
+        li = dom_lidx(kk); mi = dom_midx(kk);
+        if dom_type(kk) == 0, b = pd.psiTM(li,mi,:); else, b = pd.psiTE(li,mi,:); end
+        if isnan(b(1)), continue; end
+        b(isnan(b)) = 0;
+        jl1_fix = (1j)^(lval(li)+1) / j_l_1(li);
+        [~, ~, F_r] = Spherical_Mode_Field_Longitudinal(lval(li), mval(mi), "+", THETA_p, PHI_p, kr3);
+        if dom_type(kk) == 0   % TM -- Er only
+            Er_total = Er_total + sqrt(eta0)*jl1_fix*b.*F_r/r_rec;
+        else                    % TE -- Hr only
+            Hr_total = Hr_total + jl1_fix*b.*F_r/(sqrt(eta0)*r_rec);
         end
     end
-    Hr_total = sum(Hr_modes, 3, 'omitnan');
-    Er_total = sum(Er_modes, 3, 'omitnan');
-    clearvars Er_modes Hr_modes
+    clearvars F_r PHI_p THETA_p kr3 b
 
     fignum = plot_field_comparison_polar(fignum, ...
         pd.theta/pi, Hr_total(:,index_phi_p,index_f), [], pd.Hptr(:,index_phi_p,pd.index_r,3,index_f), ...

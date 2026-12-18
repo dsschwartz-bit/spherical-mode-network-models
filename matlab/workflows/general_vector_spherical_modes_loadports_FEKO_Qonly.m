@@ -414,12 +414,14 @@ S_Q(isnan(S_Q)) = 0;
 kr_f = k(index_f) * recon_r;
 have_CSphase = false;   % matches compute_port_Q_coeffs's own convention
 
-gradYlm_th_dom = zeros(numth,numph,n_dom); gradYlm_ph_dom = gradYlm_th_dom;
-jrFlm_r_dom = zeros(numth,numph,n_dom);
+% r*Lambda^(+)_r of each dominant mode on the reconstruction grid at index_f
+% (Spherical_Mode_Field_Longitudinal, outgoing); jl1_fix restores j^(l+1) when
+% use_jl1_convention = false (it is 1 otherwise).
+F_r_dom = zeros(numth,numph,n_dom); jl1_fix_dom = ones(n_dom,1);
 for kk = 1:n_dom
     li = dom_lidx(kk); mi = dom_midx(kk);
-    [gradYlm_th_dom(:,:,kk), gradYlm_ph_dom(:,:,kk)] = gradYlm(lval(li), mval(mi), THETA, PHI, have_CSphase);
-    [~, ~, jrFlm_r_dom(:,:,kk)] = Spherical_Mode_Field(lval(li), mval(mi), 1, THETA, PHI, kr_f);
+    [~, ~, F_r_dom(:,:,kk)] = Spherical_Mode_Field_Longitudinal(lval(li), mval(mi), "+", THETA, PHI, kr_f);
+    jl1_fix_dom(kk) = (1j)^(lval(li)+1) / j_l_1(li);
 end
 
 field_title_base_common = "@r="+num2str(recon_r*1000,2)+"mm, "+ ...
@@ -509,9 +511,10 @@ for p = 1:num_internal
     for kk = 1:n_dom
         li = dom_lidx(kk); mi = dom_midx(kk);
         if dom_type(kk) == 0   % TM -- contributes to Er only
-            Er_modes(:,:,kk) = sqrt(eta0)*pd.QTMconv(li,mi,index_f)*conj(jrFlm_r_dom(:,:,kk))/(1j*recon_r);
+            % TM: Er = sqrt(eta0)*b*Lambda^(+)_r;  TE: Hr = b*Lambda^(+)_r/sqrt(eta0).
+            Er_modes(:,:,kk) = sqrt(eta0)*jl1_fix_dom(kk)*pd.QTMconv(li,mi,index_f)*F_r_dom(:,:,kk)/recon_r;
         else                    % TE -- contributes to Hr only
-            Hr_modes(:,:,kk) = (1/sqrt(eta0))*pd.QTEconv(li,mi,index_f)*conj(jrFlm_r_dom(:,:,kk))/(1j*recon_r);
+            Hr_modes(:,:,kk) = (1/sqrt(eta0))*jl1_fix_dom(kk)*pd.QTEconv(li,mi,index_f)*F_r_dom(:,:,kk)/recon_r;
         end
     end
     Hr_total = sum(Hr_modes, 3);

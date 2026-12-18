@@ -11,9 +11,12 @@ function nf = compute_mode_coeffs_nearfield(fileprefix, near_request, Freq, Zind
 %   uses Eptr/Hptr and the Poynting-vector power Pr_NF); use_vector_method
 %   only controls the projection. The sphere of radius Rs(index_r) closest
 %   to a + lambda_max/(2*pi) is used, and the fields are projected onto the
-%   outgoing-wave basis Spherical_Mode_Field(l,m,1,...):
-%       psiTM = j Rs/sqrt(eta0) * INT E . jrF_lm dOmega / D_l
-%       psiTE = j Rs sqrt(eta0) * INT H . jrF_lm dOmega / D_l
+%   incoming-wave functions r*Lambda_lm^(-) (Spherical_Mode_Field_Longitudinal
+%   with prop_dir "-"):
+%       psiTM = Rs/sqrt(eta0) * INT E . r*Lambda_lm^(-) dOmega / D_l
+%       psiTE = Rs sqrt(eta0) * INT H . r*Lambda_lm^(-) dOmega / D_l
+%   (psiTM/psiTE are the outgoing coefficients b^(TM)/b^(TE). The older
+%   Spherical_Mode_Field basis jrF^(-) = -j r*Lambda^(-) carried an extra j.)
 %       D_l   = l(l+1) h_l^(2) h_l^(1) + (kr h_l^(2))' (kr h_l^(1))'
 %   at kr = k Rs, with trapezoidal integration.
 %
@@ -36,11 +39,11 @@ function nf = compute_mode_coeffs_nearfield(fileprefix, near_request, Freq, Zind
 %   .Pr_NF         - (numf x 1) radiated power from the radial Poynting vector
 %   .theta, .phi, .Rs, .index_r, .k, .kr, .THETA, .PHI - grid used
 %                    (THETA/PHI are numth x numph)
-%   .jrFlm_r       - radial component of the mode basis on that grid
+%   .F_r           - radial component of r*Lambda_lm^(-) on that grid
 %   .Eptr, .Hptr   - near-field data, (numth x numph x numr x 3 x numf),
 %                    dim 4 = [phi, theta, r]
 %
-% See also Spherical_Mode_Field, ReadFE_spherical.
+% See also Spherical_Mode_Field_Longitudinal, Spherical_Mode_Field_Transverse, ReadFE_spherical.
 
 c0   = physconst('lightspeed');
 mu0  = 4*pi*1e-7;
@@ -53,7 +56,7 @@ nf = struct('available', false, 'used_vector', false, ...
     'psiTM', nan(L,M,numf), 'psiTE', nan(L,M,numf), ...
     'Pr_NF', nan(numf,1), ...
     'theta', [], 'phi', [], 'Rs', [], 'index_r', NaN, 'k', [], 'kr', [], ...
-    'THETA', [], 'PHI', [], 'jrFlm_r', [], 'Eptr', [], 'Hptr', []);
+    'THETA', [], 'PHI', [], 'F_r', [], 'Eptr', [], 'Hptr', []);
 
 if strlength(near_request) == 0
     fprintf('compute_mode_coeffs_nearfield: no near-field request name given -- nothing to extract.\n');
@@ -90,7 +93,7 @@ Poynting(:,:,:,2,:) = ( Eptr(:,:,:,1,:).*conj(Hptr(:,:,:,3,:)) - Eptr(:,:,:,3,:)
 Poynting(:,:,:,3,:) = ( Eptr(:,:,:,2,:).*conj(Hptr(:,:,:,1,:)) - Eptr(:,:,:,1,:).*conj(Hptr(:,:,:,2,:)) )/2;
 
 psiTM_vec  = nan(L,M,numf);  psiTE_vec  = psiTM_vec;
-jrFlm_phi = zeros(numth,numph,L,M,numf); jrFlm_theta=jrFlm_phi; jrFlm_r=jrFlm_phi;
+F_phi = zeros(numth,numph,L,M,numf); F_theta=F_phi; F_r=F_phi;
 denom_vec = ones(L,numf);
 
 kr  = k * Rs(index_r);
@@ -109,36 +112,39 @@ for lindx = 1:L
         end
 
         for f = 1:numf
-            [jrFlm_phi(:,:,lindx,mindx,f),...
-            jrFlm_theta(:,:,lindx,mindx,f),...
-            jrFlm_r(:,:,lindx,mindx,f)]...
-            = Spherical_Mode_Field(lval(lindx),mval(mindx),1,THETA,PHI,kr(f)) ;
+            [F_phi(:,:,lindx,mindx,f),...
+            F_theta(:,:,lindx,mindx,f),...
+            F_r(:,:,lindx,mindx,f)]...
+            = Spherical_Mode_Field_Longitudinal(lval(lindx),mval(mindx),"-",THETA,PHI,kr(f)) ;
 
             if ~use_vector_method_local
                 continue
             end
 
-            psiTM_vec(lindx,mindx,f) = 1j*Rs(index_r)/sqrt(eta0) * ...
+            % Projection onto the incoming wave r*Lambda^(-) (Spherical_Mode_Field_Longitudinal, "-").
+            % The older code used jrF^(-) = -j*r*Lambda^(-) with an extra 1j in front;
+            % 1j*jrF^(-) = r*Lambda^(-), so no factor is needed here.
+            psiTM_vec(lindx,mindx,f) = Rs(index_r)/sqrt(eta0) * ...
                 trapz(phi,...
-                        trapz( theta, ( Eptr(:,:,index_r,1,f).*jrFlm_phi(:,:,lindx,mindx,f) + ...
-                                        Eptr(:,:,index_r,2,f).*jrFlm_theta(:,:,lindx,mindx,f) + ...
-                                        Eptr(:,:,index_r,3,f).*jrFlm_r(:,:,lindx,mindx,f)...
+                        trapz( theta, ( Eptr(:,:,index_r,1,f).*F_phi(:,:,lindx,mindx,f) + ...
+                                        Eptr(:,:,index_r,2,f).*F_theta(:,:,lindx,mindx,f) + ...
+                                        Eptr(:,:,index_r,3,f).*F_r(:,:,lindx,mindx,f)...
                                        ).*sin(THETA)...
                         ,1) ...
                 ,2) / denom_vec(lindx,f) ;
 
-            psiTE_vec(lindx,mindx,f) = 1j*Rs(index_r)*sqrt(eta0) * ...
+            psiTE_vec(lindx,mindx,f) = Rs(index_r)*sqrt(eta0) * ...
                 trapz(phi,...
-                        trapz( theta, ( Hptr(:,:,index_r,1,f).*jrFlm_phi(:,:,lindx,mindx,f) + ...
-                                        Hptr(:,:,index_r,2,f).*jrFlm_theta(:,:,lindx,mindx,f) + ...
-                                        Hptr(:,:,index_r,3,f).*jrFlm_r(:,:,lindx,mindx,f)...
+                        trapz( theta, ( Hptr(:,:,index_r,1,f).*F_phi(:,:,lindx,mindx,f) + ...
+                                        Hptr(:,:,index_r,2,f).*F_theta(:,:,lindx,mindx,f) + ...
+                                        Hptr(:,:,index_r,3,f).*F_r(:,:,lindx,mindx,f)...
                                        ).*sin(THETA)...
                         ,1) ...
                 ,2) / denom_vec(lindx,f) ;
         end
     end
 end
-clearvars jrFlm_phi jrFlm_theta
+clearvars F_phi F_theta
 
 Pr_NF = zeros(numf,1);
 for f = 1:numf
@@ -152,7 +158,7 @@ nf.psiTM = psiTM_vec; nf.psiTE = psiTE_vec;
 nf.Pr_NF = Pr_NF;
 nf.theta = theta; nf.phi = phi; nf.Rs = Rs; nf.index_r = index_r;
 nf.k = k; nf.kr = kr; nf.THETA = THETA; nf.PHI = PHI;
-nf.jrFlm_r = jrFlm_r;
+nf.F_r = F_r;
 nf.Eptr = Eptr; nf.Hptr = Hptr;
 
 end

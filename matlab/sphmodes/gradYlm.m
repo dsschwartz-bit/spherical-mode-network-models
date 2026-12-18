@@ -1,6 +1,6 @@
-function [gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,include_CSphase)
+function [gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,include_CSphase,method)
 %GRADYLM  Angular gradient of a real (tesseral) spherical harmonic.
-%   [gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,include_CSphase)
+%   [gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,include_CSphase,method)
 %   returns the theta and phi components of
 %       r * grad( Y_lm(theta,phi) ) / sqrt(l(l+1))
 %   i.e.  dY/dtheta / sqrt(l(l+1))  and  (1/sin theta) dY/dphi / sqrt(l(l+1)),
@@ -14,16 +14,20 @@ function [gradYlm_th,gradYlm_ph] = gradYlm(l,m,THETA,PHI,include_CSphase)
 %   size/orientation (theta Nx1, phi 1xM) are expanded to an NxM grid.
 %   Exact pole points (THETA == 0 or pi) use the closed-form limits.
 %
-%   Condon-Shortley phase: FastLegendre_Plm returns P_l^m with the
-%   (-1)^m phase included. That phase is always cancelled, so the result
-%   is the phase-free orthonormal harmonic whatever the setting:
-%   include_CSphase = false (default) folds (-1)^m into the normalisation
-%   LgndNorm, and true applies it as a separate factor CSphase. Either way
-%   Plm is the same Pbar_l^|m|(cos theta), and the pole limits use
-%   CSphase/LgndNorm = (-1)^m/N in both cases. All callers in this toolbox
-%   use false.
+%   Condon-Shortley phase: the result is always the phase-free orthonormal
+%   harmonic. include_CSphase only changes how (-1)^m is split between
+%   CSphase and LgndNorm in the pole limits (CSphase/LgndNorm = (-1)^m/N
+%   either way). All callers in this toolbox use false.
 %
-%   See also TesseralHarmonic, legendre_derivative_modified, Spherical_Mode_Field.
+%   method (optional): how the Legendre function is evaluated, 'numeric'
+%   (default; normalised recursion) or 'symbolic' (exact expressions from
+%   the Mathematica tables up to l = 11, symbolic beyond). See
+%   NormalizedLegendre.
+%
+%   See also TesseralHarmonic, NormalizedLegendre, Spherical_Mode_Field_Longitudinal,
+%   Spherical_Mode_Field_Transverse.
+
+if nargin < 6, method = 'numeric'; end
 
 if isvector(THETA) && isvector(PHI) && ~isequal(size(THETA), size(PHI))
     [PHI, THETA] = meshgrid(PHI(:).', THETA(:));
@@ -37,9 +41,7 @@ assert(isequal(size(THETA), size(PHI)), 'gradYlm:ShapeMismatch', ...
 l_factor = l * (l + 1);
 LgndNorm = sqrt( 2 * factorial(l + abs(m)) / factorial(l - abs(m)) / (2*l + 1) );
 
-% Cancel the Condon-Shortley phase of FastLegendre_Plm: through LgndNorm
-% (false) or through CSphase (true). Plm is the same phase-free
-% orthonormal Pbar_l^|m|(cos theta) for both settings.
+% (-1)^m split between CSphase and LgndNorm; only used by the pole limits.
 if nargin < 5 || ~include_CSphase
     CSphase  = 1;
     LgndNorm = ((-1)^m) * LgndNorm;
@@ -47,26 +49,22 @@ else
     CSphase = (-1)^m;
 end
 
-Plm = CSphase * FastLegendre_Plm(l, abs(m), cos(THETA))  / LgndNorm;
+% Phase-free orthonormal Pbar_l^|m|(cos theta) and its theta-derivative.
+[Plm, dPlm_dth] = NormalizedLegendre(l, m, THETA, method);
 
-% dPbar/dx at x = cos(theta). legendre_derivative_modified's 'norm' Pbar
-% (and the adjacent order it builds) is phase-free like Plm, so Plm is
-% passed as is for both settings.
-dPlm = legendre_derivative_modified(l, abs(m), cos(THETA), Plm, 'norm');
-
-% d/dtheta = -sin(theta) d/dx; the phi component carries 1/sin(theta)
+% The phi component carries 1/sin(theta)
 % from the spherical gradient. Phi_m normalisation (1/sqrt(2pi) or
 % 1/sqrt(pi)) is grouped with the azimuthal term, 1/sqrt(l(l+1)) applied
 % separately. Pole points are overwritten below.
 
 if m == 0
-    gradYlm_th = -sin(THETA) .* dPlm / sqrt(2*pi) / sqrt(l_factor);
+    gradYlm_th = dPlm_dth / sqrt(2*pi) / sqrt(l_factor);
     gradYlm_ph = zeros(size(THETA));
 elseif m < 0
-    gradYlm_th = -sin(THETA) .* dPlm .* (sin((-m)*PHI)/sqrt(pi)) / sqrt(l_factor);
+    gradYlm_th = dPlm_dth .* (sin((-m)*PHI)/sqrt(pi)) / sqrt(l_factor);
     gradYlm_ph = (-m) * ((cos((-m)*PHI)/sqrt(pi)) ./ sin(THETA)) .* Plm / sqrt(l_factor);
 else  % m > 0
-    gradYlm_th = -sin(THETA) .* dPlm .* (cos(m*PHI)/sqrt(pi)) / sqrt(l_factor);
+    gradYlm_th = dPlm_dth .* (cos(m*PHI)/sqrt(pi)) / sqrt(l_factor);
     gradYlm_ph = -m * ((sin(m*PHI)/sqrt(pi)) ./ sin(THETA)) .* Plm / sqrt(l_factor);
 end
 
