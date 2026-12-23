@@ -39,7 +39,6 @@ compare_cst = true;                 % overlay and compare the CST far fields of 
 % =========================
 
 %% ---- settings ---------------------------------------------------------------------
-fast_restart = true;                % Simulink Fast Restart over the observation points (compile once; r, hence the delay, is fixed)
 rf_fit      = "block";              % S-parameter model: "block" = the RF S-parameters block fits the Touchstone file itself (FitTol, MaxPoles,
                                     % FitOptions below); "file" = a stored rational fit, e.g. the one behind the SPICE netlist in snp_dir/rationalfit
 rf_fit_file = fullfile(snp_dir, 'rationalfit', snp_file + "_Rfit.mat");   % .mat with Rfit (rationalfit,
@@ -108,6 +107,6 @@ build_tx_rx_link_simulink(snp, '', 'TxOnly', true, 'Platform', 'rf', 'LoadSwitch
     'r', r_probe, 'theta_deg', th, 'phi_deg', ph, 'ModelName', mdl, 'MaxStep', step_s, ...
     'MaxPoles', max_poles, 'FitTolerance', fit_tol_dB, 'RFSolver', rf_solver, 'FitOptions', rf_fitopt,'OutputDir', model_dir, 'OpenModel', false, rfx{:});   % model + vars saved in model_dir
 fprintf('Model build (incl. rational fit) %.1f s\n', toc(tBuild));
-%% ---- simulate every observation point (one build; the direction only changes gains) --------
+%% ---- one run; every observation point follows from its mode voltages -------------------------
 if compare_cst, cstCmp = cst; else, cstCmp = []; end
-res = ook_observation_loop(mdl, dirs, r_probe, cstCmp, t0, 'RF Blockset', fast_restart);
+res = ook_observation_loop(mdl, dirs, r_probe, cstCmp, t0, 'RF Blockset');

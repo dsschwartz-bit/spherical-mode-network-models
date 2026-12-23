@@ -1,4 +1,4 @@
-function mdl = build_tx_rx_link_simulink(tx_snp_path, rx_snp_path, varargin)
+function [mdl, info] = build_tx_rx_link_simulink(tx_snp_path, rx_snp_path, varargin)
 %BUILD_TX_RX_LINK_SIMULINK  Build a Simulink model of the Tx-to-Rx spherical-mode link.
 %   Simulink counterpart (RF Blockset by default, or Simscape) of the ADS link built by
 %   python/ads/create_tx_rx_link_internal_ports_TRANSIENT.py.
@@ -9,6 +9,38 @@ function mdl = build_tx_rx_link_simulink(tx_snp_path, rx_snp_path, varargin)
 %   in the "! Port[N] Name" header: Feed, TM_L<l>_M<m> / TE_..., internal ports).  The model and
 %   <model>_vars.mat (all workspace variables it needs; loaded by the model's PreLoadFcn) are saved
 %   in 'OutputDir' (default <repo>/output/simulink).
+%   Instead of a file, a network in memory: a struct with S (ports x ports x frequencies), f (Hz), Z0 (reference impedance, ohm),
+%   names (port names as in the header), a (m, enclosing sphere), ka_is_one (logical, as ka_factor = 1) and name.
+%
+%   MODES AS PORTS OR AS A STATE SPACE ('ModeModel', RF platform):
+%     'sparam'      every mode is a port of the RF Blockset S-parameters block, which takes at most 65 ports in all.
+%     'statespace'  any number of modes. The mode ports are matched, so nothing comes back from them to the antenna. The S-parameters
+%                   block keeps the Feed and internal ports and, for each of them, a tap (TM_L<k>_M0, S = 1) that passes the wave entering
+%                   the port. One Discrete State-Space block per antenna (Modes_Tx, Modes_Rx) turns these waves into all mode voltages, or
+%                   the Rx mode currents into port waves (mode_statespace.m: rational fit, one state per pole and port).
+%     'auto'        (default) 'sparam' up to 65 ports, 'statespace' above.
+%   [mdl, info] = ...: info.mode_model, info.tx_snp / info.rx_snp (the files the S-parameters blocks read), info.tx_modes / info.rx_modes
+%   (the state-space fits, [] for 'sparam').
+%   The mode voltages are logged (out.logsout.getElement('Tx_modes')): tx_field_from_modes.m gives the radiated field in any number of
+%   directions from that one run.
+%
+%   Accuracy: at the same step the state space is the more accurate of the two (exact for an input that is linear over the step; against the
+%   exact solution of a 7 GHz example, 4 ps steps: 0.17 % against 0.94 %). Neither knows the network above the file's last frequency: an
+%   excitation or a switch edge with energy up there gives answers that depend on the fit (a few %), whichever model is used.
+%   Vtheta, Vphi: the Transport Delay holds sampled signals, so they come up to one step late when prop_t is not a whole number of steps;
+%   tx_field_from_modes interpolates and has no such delay.
+%
+%   REFERENCE IMPEDANCE: the S-parameters block reads the Touchstone file and uses the impedance written there (376.73 ohm in the
+%   toolbox's files), so nothing has to be converted. Only a rational fit passed in with 'RFRationalVar' needs more: the block takes
+%   such a model as referenced to 50 ohm, and ideal transformers are put on its ports ('RFRationalZ0', default the file's impedance).
+%
+%   SIMULATION SETTINGS, by name in the base workspace (change them and run again, no rebuild):
+%     dt_sim   s: the solver's largest step, the RF Configuration blocks' step and the state-space blocks' sample time ('MaxStep').
+%              The model's InitFcn (link_update_statespace) recomputes the state-space matrices when it changes.
+%     rel_tol  the solver's relative tolerance ('RelTol')
+%     t_exc    s: length of the excitation; the run stops at prop_t + t_exc
+%   'PropDelay', false (TxOnly): the path delay is left out and the run stops at t_exc: for work with the mode voltages or the ports, there
+%   is nothing to wait for. Vtheta, Vphi then come prop_t early.
 %
 %   Topology (same as the ADS schematic):
 %     Tx antenna : Simscape "S-Parameter Rational Fit" block, one +/- terminal
@@ -105,7 +137,7 @@ function mdl = build_tx_rx_link_simulink(tx_snp_path, rx_snp_path, varargin)
 %     a fit. Note: the rational object shares one pole set across all entries; non-shared fits ('FitOptions' 'Fit individually' or
 %     'Share poles by columns') exist only in the RF platform's S-parameters block.
 %     'SParamBlock' (Simscape platform; the RF platform always uses 'rf'): 'rational' (default) = Simscape S-Parameter Rational Fit fed by a rational fit made here with
-%       'FitTolerance' (-40 dB) and 'MaxPoles' (100); 'rf' = RF Blockset S-parameters block reading the Touchstone file
+%       'FitTolerance' (-40 dB) and 'MaxPoles' (99); 'rf' = RF Blockset S-parameters block reading the Touchstone file
 %       itself, with 'SParamModeling' ('Time domain' | 'Frequency domain'), 'FitTolerance', 'MaxPoles', 'FitOptions'
 %       ('Share all poles' | 'Share poles by columns' | 'Fit individually')).
 %     'TxOnly' (false): build only the Tx side (no Rx S-parameter block, 1/Lind, integrator, Grx):
@@ -138,6 +170,9 @@ addParameter(p, 'SourceFreq', []);
 addParameter(p, 'SourceAmplitude', 1);
 addParameter(p, 'StopTime', []);
 addParameter(p, 'MaxStep', []);
+addParameter(p, 'RelTol', []);                % solver's relative tolerance; [] = 1e-3 (RF platform), 1e-4 (Simscape)
+addParameter(p, 'PropDelay', true);           % false (TxOnly): no path delay in the model
+addParameter(p, 'ModeModel', 'auto');         % 'auto' | 'sparam' | 'statespace' (see MODES AS PORTS OR AS A STATE SPACE)
 addParameter(p, 'FitTolerance', -40);
 addParameter(p, 'RefGmin', 1e12);
 addParameter(p, 'OutputDir', '');
@@ -160,14 +195,14 @@ addParameter(p, 'ShowCaptions', true);
 addParameter(p, 'TxOnly', false);
 addParameter(p, 'SParamBlock', 'rational');
 addParameter(p, 'SParamModeling', 'Time domain');
-addParameter(p, 'MaxPoles', 100);
+addParameter(p, 'MaxPoles', 99);
 addParameter(p, 'FitOptions', 'Share all poles');   % RF platform: 'Share all poles' (default, fewest poles) | 'Share poles by columns' | 'Fit individually'; if the simulation is inaccurate, try by columns or individually (or tighten FitTolerance)
 addParameter(p, 'RFSolver', 'auto');          % RF platform solver: 'auto' = variable-step ode45 (ode15s when LoadSwitch is true: switches make it stiff), or any variable-step solver name, or 'fixed' (FixedStepDiscrete). MaxStep (RF step) is the max step.
 addParameter(p, 'ImportFit', []);              % Simscape platform: rational object (or .mat file holding one) used as is instead of fitting, as ADS imports a fit; else 'FitTolerance' (dB) / 'MaxPoles' set the fit accuracy
 addParameter(p, 'RFRationalVar', '');         % RF platform: name of a base-workspace rational fit fed to the RF block ('Rational model') instead of its own fit:
                                               % a rational object (rational) or an N x N rfmodel.rational array (rationalfit, any pole sharing)
-addParameter(p, 'RFRationalZ0', 50);          % RF platform with RFRationalVar: reference impedance (ohm) of that rational fit. The block's rational model is
-                                              % always referenced to 50 ohm, so for any other value an ideal transformer (turns ratio n = sqrt(Z0/50)) is put
+addParameter(p, 'RFRationalZ0', []);          % RF platform with RFRationalVar: reference impedance (ohm) of that rational fit. The block's rational model is
+                                              % always referenced to 50 ohm, so for any other value ([] = the Touchstone file's) an ideal transformer (turns ratio n = sqrt(Z0/50)) is put
                                               % on every port: the network then has the fitted S-parameters referenced to Z0 (e.g. eta0 = 376.73 ohm)
 addParameter(p, 'LoadSwitch', false);       % RF platform, Tx internal ports: voltage-controlled switch (RF Variable Resistor) instead of the fixed load
 addParameter(p, 'ControlVar', 'Vs_ctrl');    % workspace variable (timeseries / [t v]) of the switch control voltage (ideal source, scale 1)
@@ -196,12 +231,14 @@ o.OutputDir = abs_path(char(o.OutputDir));
 if ~isfolder(o.OutputDir), mkdir(o.OutputDir); end
 % the RF Blockset S-parameters block stores the Touchstone path: make it absolute so the model
 % simulates from any current folder
-tx_snp_path = abs_path(char(tx_snp_path));
-if ~isempty(rx_snp_path), rx_snp_path = abs_path(char(rx_snp_path)); end
+if ~isstruct(tx_snp_path), tx_snp_path = abs_path(char(tx_snp_path)); end
+if ~isempty(rx_snp_path) && ~isstruct(rx_snp_path), rx_snp_path = abs_path(char(rx_snp_path)); end
+assert(o.PropDelay || o.TxOnly, 'build_tx_rx_link_simulink:PropDelay', 'PropDelay = false is for TxOnly models.');
 
 %% ---------------------------------------------------------- read files
-tx = read_snp_info(tx_snp_path);
-rx = read_snp_info(rx_snp_path);
+sameAnt = isequaln(tx_snp_path, rx_snp_path);
+tx = read_network_info(tx_snp_path);
+if sameAnt, rx = tx; else, rx = read_network_info(rx_snp_path); end
 fprintf('Tx: %d ports (%d modes);  Rx: %d ports (%d modes).\n', ...
     numel(tx.names), sum(strcmp(tx.kind, 'mode')), numel(rx.names), sum(strcmp(rx.kind, 'mode')));
 if ~any(strcmp(tx.kind, 'feed')) || ~any(strcmp(rx.kind, 'feed'))
@@ -219,6 +256,29 @@ if isempty(o.ModelName)
     if strcmp(o.Platform, 'rf'), o.ModelName = [o.ModelName '_RF']; end     % RF Blockset version
 end
 mdl = o.ModelName;
+
+%% ------------------------------------------ modes as ports of the S-parameter block, or as a state space
+mostPorts = 65;                                % the RF Blockset S-parameters block takes no more
+nPorts = max(numel(tx.names), numel(rx.names));
+o.ModeModel = lower(char(o.ModeModel));
+assert(any(strcmp(o.ModeModel, {'auto', 'sparam', 'statespace'})), 'ModeModel: ''auto'', ''sparam'' or ''statespace''.');
+useSS = strcmp(o.ModeModel, 'statespace') || (strcmp(o.ModeModel, 'auto') && isRFplat && nPorts > mostPorts);
+if ~useSS && isRFplat && nPorts > mostPorts
+    error('build_tx_rx_link_simulink:Ports', '%d ports: the RF Blockset S-parameters block takes %d. Use ''ModeModel'', ''statespace'' (or ''auto'').', nPorts, mostPorts);
+end
+assert(~useSS || isRFplat, 'build_tx_rx_link_simulink:Platform', '''ModeModel'', ''statespace'' needs ''Platform'', ''rf''.');
+assert(~useSS || isempty(o.RFRationalVar), 'build_tx_rx_link_simulink:RFRationalVar', 'RFRationalVar is for ''ModeModel'', ''sparam''.');
+ssTx = [];  ssRx = [];
+if useSS
+    % both S-parameter blocks get the same number of ports: the Feed / internal ports and at least as many taps
+    nTap = 2*max(sum(~strcmp(tx.kind, 'mode')), sum(~strcmp(rx.kind, 'mode')));
+    [tx_snp_path, tx, ssTx] = network_with_taps(tx_snp_path, tx, nTap, o);
+    if sameAnt, rx_snp_path = tx_snp_path;  rx = tx;  ssRx = ssTx; else, [rx_snp_path, rx, ssRx] = network_with_taps(rx_snp_path, rx, nTap, o); end
+else
+    if isstruct(tx_snp_path), tx_snp_path = write_network(tx_snp_path, o.OutputDir); end
+    if sameAnt, rx_snp_path = tx_snp_path; elseif isstruct(rx_snp_path), rx_snp_path = write_network(rx_snp_path, o.OutputDir); end
+end
+info = struct('mode_model', ternary(useSS, 'statespace', 'sparam'), 'tx_snp', tx_snp_path, 'rx_snp', rx_snp_path, 'tx_modes', ssTx, 'rx_modes', ssRx);
 fmax = min(tx.fmax, rx.fmax);  fmin = max(tx.fmin, rx.fmin);
 if isempty(o.SourceFreq), o.SourceFreq = min(max(1e9, fmin), fmax); end
 
@@ -260,7 +320,8 @@ fn = fieldnames(vars);
 for i = 1:numel(fn), assignin('base', fn{i}, vars.(fn{i})); end
 cfg.tx_modes = tx.modes;  cfg.rx_modes = rx.modes;
 cfg.tx_needs_corr = ~tx.ka_is_one;  cfg.rx_needs_corr = ~rx.ka_is_one && ~o.TxOnly;   % Tx-only: delay (r - a_Tx)/c0
-cfg.tx_only = o.TxOnly;
+cfg.tx_only = o.TxOnly;  cfg.tx_order = 1:numel(tx.modes);  cfg.matrix_only = useSS;     % matrix_only: gains as matrices, no variable per mode
+evalin('base', 'clear Modes_Tx_* Modes_Rx_*');
 assignin('base', 'link_cfg', cfg);
 link_update_gains;
 prop_t = evalin('base', 'prop_t');
@@ -284,12 +345,14 @@ else
 end
 assignin('base', 'SW_Ron', 0.01);  assignin('base', 'SW_Roff', 1e6);      % switch on / off resistance (SPICE switch RON, ROFF)
 assignin('base', 't_exc', tend);                         % excitation duration at the feed
-if isempty(o.StopTime), stopStr = 'prop_t + t_exc'; else, stopStr = num2str(o.StopTime, '%.6g'); end   % stop time = excitation duration + propagation delay (workspace variables)
+if isempty(o.StopTime), stopStr = ternary(o.PropDelay, 'prop_t + t_exc', 't_exc'); else, stopStr = num2str(o.StopTime, '%.6g'); end   % stop time = excitation duration + propagation delay (workspace variables)
 if isempty(o.MaxStep)
     % Nyquist step of the highest Touchstone frequency, divided by 6: caps the variable-step solver and, on the
     % RF platform, is the Configuration block's time step (so it must resolve the waveform)
     o.MaxStep = min(1/(2*fmax)/6, dtw);
 end
+if isempty(o.RelTol), o.RelTol = ternary(isRFplat, 1e-3, 1e-4); end
+assignin('base', 'dt_sim', o.MaxStep);  assignin('base', 'rel_tol', o.RelTol);     % simulation settings, by name
 fprintf('Waveform: %s\n', waveDesc);
 
 %% --------------------------------------------------------- rational fit
@@ -323,6 +386,7 @@ if useRF
         warning('build_tx_rx_link_simulink:MaxPoles', 'RF Blockset S-parameters block allows at most 99 poles: using 99 instead of %d.', mp);
         mp = 99;
     end
+    if isempty(o.RFRationalZ0), o.RFRationalZ0 = tx.Zref; end
     rfo = struct('file', '', 'mode', o.SParamModeling, 'tol', o.FitTolerance, 'maxpoles', mp, 'fitopt', o.FitOptions, 'ratvar', o.RFRationalVar, ...
         'ratz0', o.RFRationalZ0);
 end
@@ -433,14 +497,15 @@ end   % ~TxOnly
 %% ----------------------------------------------------- solver settings
 if isRFplat
     % RF Blockset: one Configuration block (baseband, carrier 0 Hz) on the Tx network (and one per separate Rx network)
-    add_rf_cfg(mdl, TxS.gnd_for_solver, 'Config_Tx', o.MaxStep);
-    if ~o.TxOnly, add_rf_cfg(mdl, RxS.gnd_for_solver, 'Config_Rx', o.MaxStep); end
+    add_rf_cfg(mdl, TxS.gnd_for_solver, 'Config_Tx');
+    if ~o.TxOnly, add_rf_cfg(mdl, RxS.gnd_for_solver, 'Config_Rx'); end
     rfs = char(o.RFSolver);
     if strcmpi(rfs, 'auto'), rfs = 'ode45'; if o.LoadSwitch, rfs = 'ode15s'; end, end   % stiff solver when the network has a switch
     if strcmpi(rfs, 'fixed')
-        set_param(mdl, 'SolverType', 'Fixed-step', 'Solver', 'FixedStepDiscrete', 'FixedStep', num2str(o.MaxStep, '%.6g'));
+        set_param(mdl, 'SolverType', 'Fixed-step', 'Solver', 'FixedStepDiscrete', 'FixedStep', 'dt_sim');
     else
-        set_param(mdl, 'SolverType', 'Variable-step', 'Solver', rfs, 'MaxStep', num2str(o.MaxStep, '%.6g'));
+        set_param(mdl, 'SolverType', 'Variable-step', 'Solver', rfs, 'MaxStep', 'dt_sim', 'RelTol', 'rel_tol', ...
+            'ZeroCrossAlgorithm', 'Adaptive', 'IgnoredZcDiagnostic', 'none');   % (it would report the waveform's last sample)
     end
     set_param(mdl, 'StopTime', stopStr, ...
         'SaveOutput', 'on', 'SaveFormat', 'Dataset', 'ReturnWorkspaceOutputs', 'on', 'SaveTime', 'on');
@@ -448,7 +513,7 @@ else
     add_solver_cfg(mdl, TxS.gnd_for_solver, 'Solver_Tx');
     if ~o.TxOnly, add_solver_cfg(mdl, RxS.gnd_for_solver, 'Solver_Rx'); end
     set_param(mdl, 'Solver', 'ode23t', 'StopTime', stopStr, ...
-        'MaxStep', num2str(o.MaxStep, '%.6g'), 'RelTol', '1e-4', ...
+        'MaxStep', 'dt_sim', 'RelTol', 'rel_tol', ...
         'SaveOutput', 'on', 'SaveFormat', 'Dataset', 'ReturnWorkspaceOutputs', 'on', ...
         'SaveTime', 'on');
 end
@@ -470,6 +535,21 @@ if wrapSP
         if lob > 0 && isempty(get_param(lob, 'Name')), set_param(lob, 'Name', get_param(ob{1}, 'Name')); end
     end
 end
+
+%% ------------------- state-space modes, path delay, logged mode voltages
+if useSS
+    insert_statespace(mdl, ssTx, 'Modes_Tx', Ltx.order);
+    if ~o.TxOnly, insert_statespace(mdl, ssRx, 'Modes_Rx', Lrx.order); end
+    evalin('base', 'link_update_gains;');  link_update_statespace;
+    set_param(mdl, 'InitFcn', 'link_update_statespace;');
+    modesOut = pH([mdl '/Modes_Tx']).Outport(1);
+else
+    cfg = evalin('base', 'link_cfg');  cfg.tx_order = Ltx.order(:).';  assignin('base', 'link_cfg', cfg);     % the Mux's order
+    modesOut = pH([mdl '/Mux_TxModes']).Outport(1);
+end
+if ~o.PropDelay, set_param([mdl '/PropDelay'], 'Commented', 'through'); end
+set_param(modesOut, 'DataLogging', 'on', 'DataLoggingNameMode', 'Custom', 'DataLoggingName', 'Tx_modes');
+set_param(mdl, 'SignalLogging', 'on', 'SignalLoggingName', 'logsout');
 
 %% -------------------------------------------- fonts, captions, labels
 xTxL = X_TXSP - SUPW;  xTxR = X_TXSP + W_SP + SUPW;
@@ -515,8 +595,8 @@ matfile = fullfile(o.OutputDir, [mdl '_vars.mat']);
 wsvars = evalin('base', 'who');
 keepNames = {'eps0','eta0','Z0','Rgmin','c0','mu0','r','theta','phi','rot_angle','Ux','Uy','Uz','magU', ...
     'a_Tx','a_Rx','f0','Vamp','link_cfg','prop_t','Lind','Gtx_prime','Rrot','Grx','theta_prime','phi_prime', ...
-    'ratTx','ratRx','Rsrc_Tx','Rfeed_Rx','Vsrc_scale','Rload_Tx','Rload_Rx','Vtx_wave','t_exc','SW_Ron','SW_Roff'};
-keep = wsvars(ismember(wsvars, keepNames) | startsWith(wsvars, 'gradYlm_') | startsWith(wsvars, 'Ftheta') | startsWith(wsvars, 'Fphi') | ...
+    'ratTx','ratRx','dt_sim','rel_tol','Rsrc_Tx','Rfeed_Rx','Vsrc_scale','Rload_Tx','Rload_Rx','Vtx_wave','t_exc','SW_Ron','SW_Roff'};
+keep = wsvars(ismember(wsvars, keepNames) | startsWith(wsvars, 'gradYlm_') | startsWith(wsvars, 'Ftheta') | startsWith(wsvars, 'Fphi') | (useSS & startsWith(wsvars, {'Modes_Tx_', 'Modes_Rx_'})) | ...
     ~cellfun('isempty', regexp(wsvars, '^R[123][123]$', 'once')));
 for i = 1:numel(keep)
     eval([keep{i} ' = evalin(''base'', ''' keep{i} ''');']); %#ok<EVLDIR>
@@ -537,6 +617,75 @@ end
 %% ===================================================================
 %% ========================== local functions =========================
 %% ===================================================================
+
+function info = read_network_info(x)
+% read_snp_info of a Touchstone file, or the same from a network struct (S, f, Z0, names, a, ka_is_one, name)
+if ~isstruct(x), info = read_snp_info(x);  return, end
+names = reshape(cellstr(x.names), 1, []);
+[kind, modes] = port_kinds(names);
+f = x.f(x.f > 0);
+info = struct('names', {names}, 'kind', {kind}, 'modes', modes, 'a', x.a, 'Z0', x.Z0, 'ka_is_one', logical(x.ka_is_one), ...
+    'fmin', min(f), 'fmax', max(f), 'ant', char(x.name), 'Zref', x.Z0);
+end
+
+function [fp, tap, N] = network_with_taps(src, info, nTap, o)
+% The network without its modes: a Touchstone file with the Feed and internal ports and nTap ports in all, the others mode-like. Tap k passes
+% the wave of port k (S = 1); any further ones are empty. N: the modes as a state space (mode_statespace), with their list N.modes.
+if isstruct(src)
+    S = src.S;  f = src.f(:).';  Z = src.Z0;
+else
+    sp = sparameters(src);  S = sp.Parameters;  f = sp.Frequencies(:).';  Z = sp.Impedance;
+end
+t = find(~strcmp(info.kind, 'mode'));  m = find(strcmp(info.kind, 'mode'));  P = numel(t);
+fprintf('%s: %d modes as a state space (S-parameters block: %d ports)...\n', info.ant, numel(m), nTap);
+N = mode_statespace(S(t, t, :), S(m, t, :), S(t, m, :), f, o.FitTolerance, min(o.MaxPoles, 99));
+N.modes = info.modes;
+fprintf('  -> %d states, errors: ports %.1f dB, modes %.1f dB.\n', P*numel([N.poles; N.poles(imag(N.poles) > 0)]), N.fit_error);
+Sr = zeros(nTap, nTap, numel(f));  Sr(1:P, 1:P, :) = S(t, t, :);
+for k = 1:P, Sr(P + k, k, :) = 1;  Sr(k, P + k, :) = 1; end
+names = [info.names(t), arrayfun(@(k) sprintf('TM_L%d_M0', k), 1:nTap - P, 'UniformOutput', false)];
+fp = write_network(struct('S', Sr, 'f', f, 'Z0', Z, 'names', {names}, 'a', info.a, 'ka_is_one', info.ka_is_one, 'name', [info.ant '_taps']), o.OutputDir);
+tap = read_snp_info(fp);  tap.ant = info.ant;
+end
+
+function fp = write_network(x, folder)
+% Touchstone file of a network struct, with the header read_snp_info reads
+names = reshape(cellstr(x.names), 1, []);  n = numel(names);
+fp = fullfile(folder, sprintf('S_dom_psi_%s.s%dp', char(x.name), n));
+if isfile(fp), delete(fp); end
+rfwrite(x.S, x.f(:), fp, 'ReferenceResistance', x.Z0);
+head = [sprintf('! Written by build_tx_rx_link_simulink.m, a=%.8gm, Z0=%.5gohms, ka_factor=%s\n', x.a, x.Z0, ternary(x.ka_is_one, '1', 'exp(-jka) applied')), ...
+    sprintf('%s', cell2mat(arrayfun(@(k) sprintf('! Port[%d] %s\n', k, names{k}), 1:n, 'UniformOutput', false)))];
+body = fileread(fp);  fid = fopen(fp, 'w');  assert(fid ~= -1, 'Could not write %s', fp);
+fprintf(fid, '%s%s', head, body);  fclose(fid);
+end
+
+function insert_statespace(mdl, N, name, order)
+% the Discrete State-Space block of the modes, between the taps and the link's gains (whose mode lists become the full ones);
+% order: the taps as the Mux takes them / the Demux gives them
+isTx = strcmp(name, 'Modes_Tx');  P = size(N.tx, 3);  order = order(:).';
+if isTx, gain = [mdl '/VCVS_TxGain_inst'];  src = pH([mdl '/Mux_TxModes']).Outport(1);  pick = double((1:P).' == order);  way = 'tx';
+else,    gain = [mdl '/CCCS_RxAperture_inst'];  src = pH(gain).Outport(1);  pick = double(order.' == 1:P);  way = 'rx'; end
+assignin('base', [name '_net'], struct('poles', N.poles, 'tx', N.tx, 'rx', N.rx, 'way', way, 'pick', pick, 'step', NaN));
+cfg = evalin('base', 'link_cfg');
+if isTx, cfg.tx_modes = N.modes;  set_param(gain, 'Gain', 'Gtx_prime'); else, cfg.rx_modes = N.modes;  set_param(gain, 'Gain', 'Grx'); end
+if isTx, cfg.tx_order = 1:numel(N.modes);  if cfg.tx_only, cfg.rx_modes = N.modes([]); end, end
+assignin('base', 'link_cfg', cfg);
+ln = get_param(src, 'Line');  dst = get_param(ln, 'DstPortHandle');  delete_line(ln);
+a = get_param(src, 'Position');  c = get_param(dst(1), 'Position');
+w = min(100, max(30, abs(c(1) - a(1)) - 40));  x0 = (a(1) + c(1) - w)/2;
+b = [mdl '/' name];
+add_block('simulink/Discrete/Discrete State-Space', b, 'A', [name '_A'], 'B', [name '_B'], 'C', [name '_C'], 'D', [name '_D'], ...
+    'SampleTime', 'dt_sim', 'Position', [x0, a(2) - 25, x0 + w, a(2) + 25]);
+q = pH(b);
+l = add_line(mdl, src, q.Inport(1), 'autorouting', 'on');  if isTx, set_param(l, 'Name', 'Tx_taps'); end
+for d = dst(:).', l = add_line(mdl, q.Outport(1), d, 'autorouting', 'on'); end
+if isTx, set_param(l, 'Name', 'Tx_modes');
+else                                          % several sampled inputs: the RF Configuration's input filter does not allow them
+    g = find_system(mdl, 'LookUnderMasks', 'all', 'FollowLinks', 'on', 'Name', 'Config_Rx');
+    for i = 1:numel(g), set_param(g{i}, 'EnableInterpFilter', 'off'); end
+end
+end
 
 function y = xt(ytop, i, pitch, fs)
 y = ytop + (i-1)*pitch + (pitch-1.4*fs)/2;
@@ -931,8 +1080,8 @@ end
 if isempty(S.mode_names) && strcmp(side, 'Tx'), error('Tx antenna has no mode port.'); end
 end
 
-function add_rf_cfg(mdl, gblk, name, step)
-b = addb(mdl, name, 'simrfV2util1/Configuration', [0 0 60 40], 'StepSize', num2str(step, '%.6g'), 'StepSize_unit', 's', ...
+function add_rf_cfg(mdl, gblk, name)
+b = addb(mdl, name, 'simrfV2util1/Configuration', [0 0 60 40], 'StepSize', 'dt_sim', 'StepSize_unit', 's', ...
     'AutoFreq', 'on', 'AddNoise', 'off');
 g = get_param(gblk, 'Position');
 set_param(b, 'Position', [g(1) g(2)-70 g(1)+60 g(2)-30]);
@@ -1430,26 +1579,37 @@ while ischar(ln)
 end
 assert(pm.Count > 0, 'No "! Port[N] Name" comments found in %s', fp);
 npt = max(cell2mat(keys(pm)));
-info.names = cell(1, npt);  info.kind = cell(1, npt);
+info.names = cell(1, npt);
 for i = 1:npt
     if isKey(pm, i), info.names{i} = pm(i); else, info.names{i} = sprintf('Port%d', i); end
-    tk = regexp(info.names{i}, '^(TM|TE)_L(\d+)_M(neg)?(\d+)$', 'tokens', 'once');
-    if ~isempty(tk)
-        info.kind{i} = 'mode';
-        m = str2double(tk{4}); if ~isempty(tk{3}), m = -m; end
-        info.modes(end+1) = struct('type', tk{1}, 'l', str2double(tk{2}), 'm', m); %#ok<AGROW>
-    elseif strcmp(info.names{i}, 'Feed')
-        info.kind{i} = 'feed';
-    else
-        info.kind{i} = 'internal';
-    end
 end
+[info.kind, info.modes] = port_kinds(info.names);
 sp = sparameters(fp);
 f = sp.Frequencies(:);  f = f(f > 0);
-info.fmin = f(1);  info.fmax = f(end);
+info.fmin = f(1);  info.fmax = f(end);  info.Zref = sp.Impedance;
+if ~isnan(info.Z0) && abs(info.Z0 - info.Zref) > 1e-3*info.Zref
+    warning('build_tx_rx_link_simulink:Zref', '%s: the header says Z0 = %g ohm, the data are referenced to %g ohm (used).', fp, info.Z0, info.Zref);
+end
 [~, stem] = fileparts(fp);
 tk = regexp(stem, 'S_dom_(?:psi|Q)_([A-Za-z0-9]+)_', 'tokens', 'once');
 if isempty(tk), info.ant = stem; else, info.ant = tk{1}; end
+end
+
+function [kind, modes] = port_kinds(names)
+% 'mode' (TM_L<l>_M<m>, TE_..., negative m as Mneg<|m|>), 'feed' or 'internal'; modes: their type, l, m
+kind = cell(1, numel(names));  modes = struct('type', {}, 'l', {}, 'm', {});
+for i = 1:numel(names)
+    tk = regexp(names{i}, '^(TM|TE)_L(\d+)_M(neg)?(\d+)$', 'tokens', 'once');
+    if ~isempty(tk)
+        kind{i} = 'mode';
+        m = str2double(tk{4}); if ~isempty(tk{3}), m = -m; end
+        modes(end+1) = struct('type', tk{1}, 'l', str2double(tk{2}), 'm', m); %#ok<AGROW>
+    elseif strcmp(names{i}, 'Feed')
+        kind{i} = 'feed';
+    else
+        kind{i} = 'internal';
+    end
+end
 end
 
 function c = read_cst_params(fp, lenUnit)

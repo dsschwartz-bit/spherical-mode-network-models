@@ -80,7 +80,7 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 | `matlab/workflows/` | Entry-point scripts: mode extraction for FEKO (single port, load ports, Q-only), CST, HFSS and the MATLAB_EFIE MoM (`general_vector_spherical_modes_EFIE`, from its currents); modal impedances; rational fitting; Simulink link, pulse-driven Tx and OOK (`ook/`) simulations |
 | `matlab/sphmodes/` | Spherical harmonics, vector spherical waves (`Spherical_Mode_Field_Longitudinal` = r·Λ, `Spherical_Mode_Field_Transverse` = r·Γ), mode-coefficient extraction from fields or currents (`mode_expansion/`) |
 | `matlab/bessel_functions/` | Spherical Bessel/Hankel and Riccati–Bessel functions and derivatives |
-| `matlab/simulink/` | Simulink Tx–Rx link builder (RF Blockset or Simscape) and Tx radiated-field simulation |
+| `matlab/simulink/` | Simulink Tx–Rx link builder (RF Blockset or Simscape) and Tx radiated-field simulation. Modes as ports of the S-parameters block, or as a state space for any number of modes (see below) |
 | `matlab/rotation/` | Vector-field and coordinate rotations |
 | `matlab/io/` | Readers for FEKO (`.out` incl. surface currents, `.efe`, `.hfe`, `.ffe`, `.sph`, `.cfx`), TICRA `.sph`, HFSS and CST exports (fields, port and time signals); MATLAB_EFIE MoM currents (`io/efie`); ADS MDF writer and CSV readers (`io/ads`) |
 | `matlab/snp/` | Touchstone utilities, causality checks, rational-fit netlist post-processing |
@@ -91,8 +91,26 @@ For an interactive version, open [`docs/repo_tree.html`](docs/repo_tree.html) in
 | `mathematica/` | Wolfram Language scripts generating the equation tables in `mathematica/tables/` |
 | `validation/` | Comparisons and plots: FEKO vs ADS, CST vs ADS (incl. time domain and OOK), Simulink vs CST/ADS; mode coefficients from FEKO and MATLAB_EFIE currents (`feko_currents/`, `efie_currents/`) |
 | `docs/` | Workflow block diagrams (`docs/workflows`) and an interactive repository map (`docs/repo_tree.html`) |
-| `tests/` | Verification scripts for the Bessel functions, harmonics, rotations, vector spherical waves (`test_Lambda_Gamma`, `test_recon_maxwell`) and mode extraction (`test_mode_coeffs_currents`) |
+| `tests/` | Verification scripts for the Bessel functions, harmonics, rotations, vector spherical waves (`test_Lambda_Gamma`, `test_recon_maxwell`) mode extraction (`test_mode_coeffs_currents`) and the Simulink link's state-space modes (`test_link_statespace`, no data files needed) |
 | `third_party/` | Code by other authors, with original attribution — see `third_party/README.md` |
+
+## Simulink link: any number of modes
+
+RF Blockset's S-parameters block takes at most 65 ports. `build_tx_rx_link_simulink` has `'ModeModel'`:
+
+| `'ModeModel'` | Modes | Ports |
+| --- | --- | --- |
+| `'sparam'` | every mode a port of the S-parameters block | 65 at most, error above |
+| `'statespace'` | one Discrete State-Space block per antenna, transmitting and receiving; the S-parameters block keeps the feed and internal ports | any number |
+| `'auto'` (default) | `'sparam'` up to 65 ports, `'statespace'` above | |
+
+- The state space uses that the mode ports are matched: nothing comes back from them to the antenna (`mode_statespace`, one state per pole and
+  antenna port). At the same step it is the more accurate of the two, exact for an input that is linear over the step.
+- The S-parameters block reads the Touchstone file and uses the reference impedance written there.
+- Settings are base-workspace variables: `dt_sim` (step of the solver, the RF blocks and the state space), `rel_tol`, `t_exc`. Change them and
+  run again, no rebuild. `'PropDelay', false` (Tx only) leaves out the path delay and the time to simulate it.
+- One run gives the field in every direction: `[e, t] = tx_field_from_modes(out, [theta phi; ...])`.
+- Keep the excitation, switch edges included, inside the file's band: above its last frequency either model only extrapolates.
 
 ## Requirements
 
