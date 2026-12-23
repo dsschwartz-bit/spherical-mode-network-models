@@ -3,7 +3,7 @@ function sim = simulinkRadiatedField(dirs, opt)
 %   of the Tx-only spherical-mode model (matlab/simulink/build_tx_rx_link_simulink.m) at the
 %   observation directions dirs = [theta phi] (deg, one row each), taken from a cache file
 %   and, for directions not in it, simulated automatically (the model is built first) and
-%   added to the cache.
+%   added to the cache. One run gives every direction (tx_field_from_modes.m).
 %
 %   sim = simulinkRadiatedField(dirs, opt)
 %     sim : struct array (one element per row of dirs): theta, phi (deg), t (s), e (N x 2:
@@ -60,12 +60,15 @@ if any(miss)
     mdl = build_tx_rx_link_simulink(char(opt.tx_snp), '', 'TxOnly', true, 'Waveform', 'cst', ...
         'CSTFile', char(opt.cst_io), 'CSTSignal', char(opt.cst_signal), 'r', opt.r, ...
         'theta_deg', todo(1, 1), 'phi_deg', todo(1, 2), 'TxLoadR', opt.Rload, 'FitTolerance', opt.fit_tol_dB, ...
-        'OpenModel', false, 'Platform', char(opt.platform), 'RFSolver', char(opt.rf_solver), ...
+        'OpenModel', false, 'PropDelay', false, 'Platform', char(opt.platform), 'RFSolver', char(opt.rf_solver), ...
         'FitOptions', char(opt.rf_fitopt));
     assignin('base', 'Rload_Tx', opt.Rload);
     wave = evalin('base', 'Vtx_wave');  tend = wave.Time(end);
+    assignin('base', 't_exc', tend);
+    fprintf('  one run for all directions, to %.4g ns...\n', tend*1e9);
+    out = feval('sim', mdl);  [e, t] = tx_field_from_modes(out, todo);      % (sim is this function's output here)
     for d = 1:size(todo, 1)
-        cache(end+1) = simulateDirection(mdl, todo(d, 1), todo(d, 2), opt.r, tend); %#ok<AGROW>
+        cache(end+1) = struct('theta', todo(d, 1), 'phi', todo(d, 2), 't', t, 'e', e(:, :, d)); %#ok<AGROW>
     end
     cdir = fileparts(opt.cache_file);  if ~isempty(cdir) && ~isfolder(cdir), mkdir(cdir); end
     save(opt.cache_file, 'key', 'cache');
@@ -76,19 +79,4 @@ end
 
 sim = struct('theta', {}, 'phi', {}, 't', {}, 'e', {});
 for d = 1:size(dirs, 1), sim(end+1) = cache(inCache(cache, dirs(d, 1), dirs(d, 2))); end %#ok<AGROW>
-end
-
-function s = simulateDirection(mdl, th, ph, r, tend)
-% simulate the Tx-only model for the direction (theta, phi) at distance r: r*E_theta, r*E_phi in V
-assignin('base', 'r', r);
-assignin('base', 'theta', th*pi/180);
-assignin('base', 'phi', ph*pi/180);
-evalin('base', 'link_update_gains');
-pt = evalin('base', 'prop_t');
-assignin('base', 't_exc', tend);  set_param(mdl, 'StopTime', 'prop_t + t_exc');   % excitation duration + propagation delay
-fprintf('  Simulink theta = %g, phi = %g: simulating to %.4g ns...\n', th, ph, (pt + tend)*1e9);
-out = sim(mdl);
-vth = out.yout.getElement('Vtheta').Values;
-vph = out.yout.getElement('Vphi').Values;
-s = struct('theta', th, 'phi', ph, 't', vth.Time, 'e', [vth.Data(:), vph.Data(:)]);
 end

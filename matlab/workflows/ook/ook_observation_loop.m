@@ -1,4 +1,4 @@
-function res = ook_observation_loop(mdl, dirs, r, cst, t0, label, fastRestart, makePlots, stopTime)
+function res = ook_observation_loop(mdl, dirs, r, cst, t0, label, ~, makePlots, stopTime)
 %OOK_OBSERVATION_LOOP  Simulate an already built / loaded Tx-only OOK model at a list of
 %   observation points and compare each with the CST far-field probe in that direction.
 %
@@ -9,15 +9,14 @@ function res = ook_observation_loop(mdl, dirs, r, cst, t0, label, fastRestart, m
 %     cst   : struct array from readCstFarfieldProbes (theta, phi, t{c}, e{c}), or [] (no comparison)
 %     t0    : start time of the CST excitation grid (s): CST time = Simulink time + t0
 %     label : name of the Simulink curve in plots / console (e.g. 'RF Blockset', 'Simscape')
-%     fastRestart : true (default) = Simulink Fast Restart: the model is compiled once and the
-%             direction gains are updated between runs (r, hence the propagation delay, is the same
-%             for every point); false = full compile for every point. Restored to off afterwards.
+%     fastRestart : not used any more (kept for old calls): the model runs once, and every point follows from its mode voltages
+%             (tx_field_from_modes.m)
 %     makePlots : true (default) = one figure per point (and the CST comparison); false = simulate only
 %     stopTime  : Simulink stop time (s, Simulink time base); [] (default) = the end of the CST records
 %             when cst is given (latest probe sample - t0), else prop_t + t_exc
 %
-%   The direction only changes gains and the propagation delay (link_update_gains), so the
-%   model is not rebuilt between points.  One figure (docked tab) per point: rE_theta and
+%   The direction only changes the gains after the mode voltages, so one run serves all points; the path
+%   delay is left out of the run and added to the times.  One figure (docked tab) per point: rE_theta and
 %   rE_phi, Simulink light blue (wide), CST black.  A summary table is printed.
 %
 %   res : struct array, one element per point: theta, phi, r, t (s, CST time base),
@@ -25,7 +24,6 @@ function res = ook_observation_loop(mdl, dirs, r, cst, t0, label, fastRestart, m
 %         peak_sim, peak_cst (1 x 2, V), out (Simulink output, first point only)
 
 if nargin < 6 || isempty(label), label = 'Simulink'; end
-if nargin < 7 || isempty(fastRestart), fastRestart = true; end
 if nargin < 8 || isempty(makePlots), makePlots = true; end
 if nargin < 9, stopTime = []; end
 if isempty(stopTime) && ~isempty(cst)            % run to the same final time as the CST records
@@ -45,38 +43,18 @@ tAll = tic;
 % stop time = prop_t + t_exc: prop_t depends on r only, so it is fixed for the whole loop
 assignin('base', 'r', r);  assignin('base', 'theta', dirs(1, 1)*pi/180);  assignin('base', 'phi', dirs(1, 2)*pi/180);
 evalin('base', 'link_update_gains');
-set_param(mdl, 'FastRestart', 'off');
-if isempty(stopTime)
-    set_param(mdl, 'StopTime', 'prop_t + t_exc');
-    fprintf('%s: stop time prop_t + t_exc = %.4g ns\n', label, evalin('base', 'prop_t + t_exc')*1e9);
-else
-    set_param(mdl, 'StopTime', num2str(stopTime, '%.10g'));
-    fprintf('%s: stop time %.4g ns (end of the CST records)\n', label, stopTime*1e9);
-end
-if fastRestart
-    try
-        set_param(mdl, 'FastRestart', 'on');
-    catch ME
-        warning('Fast Restart not available for %s (%s): full compile per point.', mdl, ME.message);  fastRestart = false;
-    end
-end
-cleanupFR = onCleanup(@() set_param(mdl, 'FastRestart', 'off'));   % leave the model editable
+pt = evalin('base', 'prop_t');
+if isempty(stopTime), stopTime = pt + evalin('base', 't_exc'); end
+fprintf('%s: one run, fields to %.4g ns\n', label, stopTime*1e9);
+old = {'StopTime', get_param(mdl, 'StopTime')};  delay = [mdl '/PropDelay'];  oldDelay = get_param(delay, 'Commented');
+back = onCleanup(@() restore_model(mdl, old, delay, oldDelay));
+set_param(delay, 'Commented', 'through');  set_param(mdl, 'StopTime', num2str(stopTime - pt, '%.10g'));      % nothing to wait for
+out = sim(mdl);  clear back
+ti = out.SimulationMetadata.TimingInfo;             % Simulink's own timing: solve only, no plotting
+tSim = [ti.InitializationElapsedWallTime, ti.ExecutionElapsedWallTime, ti.TotalElapsedWallTime];
+[E, ts] = tx_field_from_modes(out, dirs);
 for d = 1:nD
-    th = dirs(d, 1);  ph = dirs(d, 2);
-    assignin('base', 'theta', th*pi/180);  assignin('base', 'phi', ph*pi/180);
-    evalin('base', 'link_update_gains');            % direction gains (tunable); prop_t unchanged (same r)
-    try
-        out = sim(mdl);
-    catch ME
-        if ~fastRestart, rethrow(ME); end
-        warning('Fast Restart run failed (%s): switching it off.', ME.message);
-        set_param(mdl, 'FastRestart', 'off');  fastRestart = false;  out = sim(mdl);
-    end
-    ti  = out.SimulationMetadata.TimingInfo;        % Simulink's own timing: solve only, no plotting
-    tSim = [ti.InitializationElapsedWallTime, ti.ExecutionElapsedWallTime, ti.TotalElapsedWallTime];
-    vt = out.yout.getElement(nm{1}).Values;  vp = out.yout.getElement(nm{2}).Values;
-    ts = vt.Time(:);  es = [vt.Data(:) vp.Data(:)];
-
+    th = dirs(d, 1);  ph = dirs(d, 2);  es = E(:, :, d);
     % CST probe in this direction (the z axis: any phi is the same point, but the components
     % differ, so only an exact phi match is compared there)
     j = [];
@@ -116,12 +94,8 @@ for d = 1:nD
     o = [];  if d == 1, o = out; end
     res(d) = struct('theta', th, 'phi', ph, 'r', r, 't', ts + t0, 'e', es, 'relmse', rm, 'err_energy', eErr, 'ref_energy', eRef, ...
         'peak_sim', pkS, 'peak_cst', pkC, 'sim_time', tSim, 'out', o); %#ok<AGROW>
-    fprintf('  %d/%d  theta %g, phi %g: Simulink init %.2f s + solve %.2f s = %.2f s\n', d, nD, th, ph, tSim);
 end
-st = vertcat(res.sim_time);
-if fastRestart, frTxt = 'Fast Restart on'; else, frTxt = 'Fast Restart off'; end
-fprintf('%s (%s): %d observation point(s); Simulink init %.1f s + solve %.1f s = %.1f s (mean solve %.2f s per point); loop incl. plotting %.1f s\n', ...
-    label, frTxt, nD, sum(st(:, 1)), sum(st(:, 2)), sum(st(:, 3)), mean(st(:, 2)), toc(tAll));
+fprintf('%s: %d observation point(s) from one run; Simulink init %.1f s + solve %.1f s = %.1f s; with plotting %.1f s\n', label, nD, tSim, toc(tAll));
 
 if ~makePlots, return, end          % simulate-only use (e.g. compare_ook_CST_ADS_simulink.m): no table
 % ---- summary ----
@@ -149,4 +123,8 @@ end
 
 function out = ternary(c, a, b)
 if c, out = a; else, out = b; end
+end
+
+function restore_model(mdl, old, delay, oldDelay)
+if bdIsLoaded(mdl), set_param(mdl, old{:});  set_param(delay, 'Commented', oldDelay); end
 end

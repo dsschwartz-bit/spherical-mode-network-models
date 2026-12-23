@@ -128,6 +128,7 @@ end
 
 %% ---- simulate (one run per distance) ---------------------------------------------
 results = struct('r', {}, 'prop_t', {}, 'out', {});
+fast = numel(r_values) > 1;                                             % Fast Restart: compiled once, then only variables change
 for i = 1:numel(r_values)
     % workspace variables the blocks read (ADS VAR block)
     assignin('base', 'r', r_values(i));
@@ -146,9 +147,18 @@ for i = 1:numel(r_values)
     if isa(wave, 'timeseries'), tend = wave.Time(end); else, tend = wave(end, 1); end
     assignin('base', 't_exc', tend);  set_param(mdl, 'StopTime', 'prop_t + t_exc');
     fprintf('r = %g m: prop_t = %.4g ns, simulating to %.4g ns...\n', r_values(i), pt*1e9, (pt + tend)*1e9);
-    out = sim(mdl);
+    if fast, try, set_param(mdl, 'FastRestart', 'on'); catch, fast = false; end, end
+    try
+        out = sim(mdl);
+    catch err
+        if ~fast, rethrow(err); end
+        warning('Fast Restart run failed (%s): switching it off.', err.message);
+        set_param(mdl, 'FastRestart', 'off');  fast = false;  out = sim(mdl);
+    end
     results(i).r = r_values(i);  results(i).prop_t = pt;  results(i).out = out;
 end
+
+if fast, set_param(mdl, 'FastRestart', 'off'); end               % leave the model editable
 
 %% ---- plots ---------------------------------------------------------------------------
 if plot_results

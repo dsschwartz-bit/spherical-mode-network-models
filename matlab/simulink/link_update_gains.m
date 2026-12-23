@@ -44,31 +44,13 @@ r = v('r'); theta = v('theta'); phi = v('phi'); rot_angle = v('rot_angle');
 U = [v('Ux') v('Uy') v('Uz')];
 c0 = v('c0'); mu0 = v('mu0'); a_Tx = v('a_Tx'); a_Rx = v('a_Rx');
 
-% ---- rotation (Rodrigues), body-frame sample direction ----
-u = U(:) / norm(U);
-K = [0 -u(3) u(2); u(3) 0 -u(1); -u(2) u(1) 0];
-R = eye(3) + sin(rot_angle) * K + (1 - cos(rot_angle)) * (K * K);
-% poles: gradYlm locates theta = 0 / pi by exact equality, so snap near-polar angles to the
-% exact pole (a rounding residue such as sin(pi) = 1.2e-16 would otherwise give 0*Inf noise)
-poletol = 1e-9;
-if abs(sin(theta)) < poletol, theta = round(theta/pi)*pi; end
-n  = [sin(theta)*cos(phi); sin(theta)*sin(phi); cos(theta)];
-nb = R.' * n;
-that = @(t, p) [cos(t)*cos(p); cos(t)*sin(p); -sin(t)];
-phat = @(t, p) [-sin(p); cos(p); 0];
-if hypot(nb(1), nb(2)) < poletol
-    % body-frame direction is a pole: phi' is undefined, so take the azimuth the observation
-    % direction's own theta-hat arrives with (keeps Rrot a proper, continuous rotation)
-    th_p = (nb(3) < 0) * pi;
-    tb = R.' * that(theta, phi);
-    if nb(3) >= 0, ph_p = atan2(tb(2), tb(1)); else, ph_p = atan2(-tb(2), -tb(1)); end
-else
-    th_p = acos(max(-1, min(1, nb(3))));
-    ph_p = atan2(nb(2), nb(1));
-end
-Rrot = [that(theta, phi).'; phat(theta, phi).'] * R * [that(th_p, ph_p), phat(th_p, ph_p)];
+% ---- rotation, body-frame direction ----
+if abs(sin(theta)) < 1e-9, theta = round(theta/pi)*pi; end      % exact pole (gradYlm)
+[th_p, ph_p, Rrot, R] = link_directions(theta, phi, rot_angle, U);
 
 setv = @(name, val) assignin('base', name, val);
+setm = setv;                                       % per-mode variables, for gain expressions that name them
+if isfield(cfg, 'matrix_only') && cfg.matrix_only, setm = @(varargin) []; end     % state-space modes: the matrices only
 setv('magU', norm(U));
 setv('theta_prime', th_p);  setv('phi_prime', ph_p);
 for ii = 1:3, for jj = 1:3, setv(sprintf('R%d%d', ii, jj), R(ii, jj)); end, end
@@ -79,9 +61,9 @@ nT = numel(cfg.tx_modes);
 Gtx_prime = zeros(2, nT);
 for i = 1:nT
     md = cfg.tx_modes(i);
-    [gt, gp] = ylm_grad(md.l, md.m, th_p, ph_p, tab, setv, '_prime');
-    setv(vn('gradYlm_theta_prime', md.l, md.m), gt);
-    setv(vn('gradYlm_phi_prime',   md.l, md.m), gp);
+    [gt, gp] = ylm_grad(md.l, md.m, th_p, ph_p, tab, setm, '_prime');
+    setm(vn('gradYlm_theta_prime', md.l, md.m), gt);
+    setm(vn('gradYlm_phi_prime',   md.l, md.m), gp);
     if strcmp(md.type, 'TM'), Gtx_prime(:, i) = [-gt; -gp];
     else,                     Gtx_prime(:, i) = [-gp;  gt]; end
 end
@@ -91,9 +73,9 @@ nR = numel(cfg.rx_modes);
 Grx = zeros(nR, 2);
 for i = 1:nR
     md = cfg.rx_modes(i);
-    [gt, gp] = ylm_grad(md.l, md.m, theta, phi, tab, setv, '');
-    setv(vn('gradYlm_theta', md.l, md.m), gt);
-    setv(vn('gradYlm_phi',   md.l, md.m), gp);
+    [gt, gp] = ylm_grad(md.l, md.m, theta, phi, tab, setm, '');
+    setm(vn('gradYlm_theta', md.l, md.m), gt);
+    setm(vn('gradYlm_phi',   md.l, md.m), gp);
     par = 1; if mod(md.l, 2) == 0, par = -1; end
     if strcmp(md.type, 'TM'), Grx(i, :) = par * 4*pi * [-gt, -gp];
     else,                     Grx(i, :) = -par * 4*pi * [-gp, gt]; end
@@ -127,7 +109,7 @@ mm = abs(m);
 idx = l*l + l + mm + 1;                           % table index l^2 + l + m (+1 for MATLAB)
 % numeric fallback (gradYlm.m): expression files not found, or this order l is beyond the file's lMax
 if isempty(tab) || idx > numel(tab.ft) || isempty(tab.ft{idx}) || (m ~= 0 && (idx > numel(tab.fp) || isempty(tab.fp{idx})))
-    if ~isempty(tab)
+    if ~isempty(tab) && ~matrixOnlyWarned(l)
         warning('off', 'backtrace');
         warning('link_update_gains:YlmOrder', 'l = %d is not in the ADS expression files (lMax = %d): using gradYlm.m for it.', l, floor(sqrt(numel(tab.ft)) - 1));
         warning('on', 'backtrace');
@@ -150,6 +132,12 @@ else
         gt = nl*pn*Ft*cos(mm*ph);   gp = -nl*pn*mm*sin(mm*ph)*Fp;
     end
 end
+end
+
+function w = matrixOnlyWarned(l)
+% one warning per order l and session
+persistent seen
+w = any(seen == l);  seen(end+1) = l;
 end
 
 function tab = ads_ylm_tables(ddir)
